@@ -8,3 +8,7 @@ __pycache__/
 # 공개 저장소에 올리지 않는 개인 학습 자료
 notes/
 patreon/
+
+# private study material (summarizes external content)
+cryptobt/aoa.py
+.claude/

@@ -133,6 +133,15 @@ def cmd_signals(args):
     print(f"\n저장: {path}")
 
 
+def cmd_aoa(args):
+    try:
+        from cryptobt import aoa
+    except ImportError:
+        print("cryptobt/aoa.py 가 없습니다 (공개 저장소에는 포함하지 않음).")
+        return
+    aoa.run()
+
+
 def cmd_telegram(args):
     from cryptobt.notify import setup_check
     setup_check()
@@ -206,6 +215,9 @@ def main(argv=None):
 
     sp = sub.add_parser("telegram", help="텔레그램 봇 연결 확인 (대화방 번호 찾기 + 시험 메시지)")
     sp.set_defaults(func=cmd_telegram)
+
+    sp = sub.add_parser("aoa", help="워뇨띠(BitMEX aoa) 공개 거래내역 분석 (data/aoa 필요)")
+    sp.set_defaults(func=cmd_aoa)
 
     args = p.parse_args(argv)
     args.func(args)
