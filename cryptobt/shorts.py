@@ -39,7 +39,8 @@ class LSResult:
 def run_ls(idx: pd.DatetimeIndex, longs: list[pf.CoinData] | None, shorts: list[pf.CoinData] | None,
            long_ok: np.ndarray, short_ok: np.ndarray, exit_long: np.ndarray, exit_short: np.ndarray,
            risk: float = 0.01, heat_cap: float = 0.06, max_gross: float = 1.0, fee: float = 0.001,
-           slippage: float = 0.0005, funding_8h: float = 0.0001, bar_hours: float = 4.0) -> LSResult:
+           slippage: float = 0.0005, funding_8h: float = 0.0001, bar_hours: float = 4.0,
+           short_risk: float | None = None) -> LSResult:
     """롱·숏을 한 계좌에서. 코인당 한 방향 포지션 하나.
     long_ok[b]/short_ok[b]: b봉 종가 시점에 그 방향 신규 진입 허용 (다음 봉 시가 진입)
     exit_long[b]/exit_short[b]: True면 다음 봉 시가에 그 방향 포지션 전부 청산
@@ -95,10 +96,11 @@ def run_ls(idx: pd.DatetimeIndex, longs: list[pf.CoinData] | None, shorts: list[
                     per_unit = side * (price - stop)
                     if np.isnan(stop) or per_unit <= 0:
                         continue
-                    risk_amt = prev_eq * risk
+                    r_side = risk if (side > 0 or short_risk is None) else short_risk
+                    risk_amt = prev_eq * r_side
                     if heat_cap is not None:
                         risk_amt = min(risk_amt, prev_eq * heat_cap - open_risk())
-                        if risk_amt <= prev_eq * risk * 0.25:
+                        if risk_amt <= prev_eq * r_side * 0.25:
                             continue
                     used = sum(p["qty"] * last_c[j] for j, p in pos.items())
                     qty = min(risk_amt / per_unit, max(prev_eq * max_gross - used, 0.0) / price)
@@ -164,7 +166,8 @@ def _p(v):
     return "-" if v is None or pd.isna(v) else f"{v * 100:.1f}%"
 
 
-def run(interval: str = "4h", risk: float = 0.01, heat: float = 0.06, log=print) -> Path:
+def run(interval: str = "4h", risk: float = 0.01, heat: float = 0.06, log=print,
+        short_risks: tuple[float, ...] = (0.005, 0.0025)) -> Path:
     ppy = data.PERIODS_PER_YEAR[interval]
     fundings = {"펀딩비 0": 0.0, "펀딩비 기본(0.01%/8시간)": 0.0001, "펀딩비 3배(0.03%/8시간)": 0.0003}
     rets: dict[str, list] = {}
@@ -176,16 +179,20 @@ def run(interval: str = "4h", risk: float = 0.01, heat: float = 0.06, log=print)
         if bear is None:
             bear = regimes(idx, interval)["sma100"]
             vs = variants(bear, len(COINS))
-        for name, v in vs.items():
-            for fname, f in fundings.items():
-                if not v["S"] and f != 0.0001:
-                    continue  # 숏이 없으면 펀딩비 무관
-                if fname != "펀딩비 기본(0.01%/8시간)" and not name.startswith("B"):
-                    continue  # 비용 민감도는 B만
-                key = name if fname.startswith("펀딩비 기본") else f"{name} / {fname}"
+        names = list(vs)
+        B, D = names[1], names[3]
+        configs = [(n, n, 0.0001, None) for n in names]
+        configs += [(f"{B} / {fn}", B, f, None) for fn, f in fundings.items() if f != 0.0001]
+        for sr in short_risks:
+            for base in (B, D):
+                configs.append((f"{base} / 숏 위험 {sr * 100:g}%", base, 0.0001, sr))
+            configs.append((f"{B} / 숏 위험 {sr * 100:g}% / 펀딩비 3배", B, 0.0003, sr))
+        for key, name, f, sr in configs:
+            v = vs[name]
+            if True:
                 res = run_ls(idx, longs if v["L"] else None, shorts if v["S"] else None,
                              v["long_ok"], v["short_ok"], v["exit_long"], v["exit_short"],
-                             risk=risk, heat_cap=heat, funding_8h=f)
+                             risk=risk, heat_cap=heat, funding_8h=f, short_risk=sr)
                 rets.setdefault(key, []).append(res.equity.pct_change().fillna(0.0))
                 if len(res.trades):
                     trades.setdefault(key, []).append(res.trades[res.trades["reason"] != "end"].assign(setting=f"{k}/{hk}"))
@@ -213,7 +220,8 @@ def run(interval: str = "4h", risk: float = 0.01, heat: float = 0.06, log=print)
         L.append(f"| {name} | {_p(m['CAGR'])} | {_p(m['MDD'])} | {m['CAGR/MDD']:.2f} | {_p(mr['CAGR'])} | "
                  f"{_p(mr['MDD'])} | {_p(y.get(2018))} | {_p(y.get(2022))} | {_p(y.get(2025))} | {_p(y.get(2026))} |")
 
-    yr = pd.DataFrame({n: pf.yearly_returns(e) for n, e in blend.items() if " / " not in n})
+    keep = lambda n: " / " not in n or n.endswith("숏 위험 0.5%")  # noqa: E731
+    yr = pd.DataFrame({n: pf.yearly_returns(e) for n, e in blend.items() if keep(n)})
     yr["BTC 보유"] = pf.yearly_returns(btc)
     L += ["", "## 2. 연도별 수익률", "", "| 연도 | " + " | ".join(yr.columns) + " |", "|---|" + "---|" * len(yr.columns)]
     for y, row in yr.iterrows():
@@ -246,7 +254,7 @@ def run(interval: str = "4h", risk: float = 0.01, heat: float = 0.06, log=print)
 
     path = REPORT_DIR / f"shorts_report_{stamp}.md"
     path.write_text("\n".join(L), encoding="utf-8")
-    _plot({n: e for n, e in blend.items() if " / " not in n}, btc, stamp)
+    _plot({n: e for n, e in blend.items() if keep(n)}, btc, stamp)
     return path
 
 
