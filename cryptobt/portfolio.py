@@ -35,6 +35,7 @@ class CoinData:
     last_state: int = 0          # +1 상승 추세 / -1 하락 / 0 미정
     last_trigger: float = np.nan  # 넘으면 상승 전환되는 가격 (최근 스윙 고점)
     last_htf: int = 0            # 큰 시간봉(일봉) 추세 +1 상승
+    level: np.ndarray | None = None  # 신호 봉에서 뚫은 직전 꼭지 가격 (되돌림 지정가용)
 
 
 def mirror(df: pd.DataFrame) -> pd.DataFrame:
@@ -68,11 +69,14 @@ def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01",
             ss = su.apply_filters(ctx, ss, ["htf"])
         sig = np.zeros(len(df), dtype=bool)
         stop = np.full(len(df), np.nan)
+        level = np.full(len(df), np.nan)
+        sh_arr = ctx.lv["sh"].to_numpy()
         for st in ss:
             sig[st.t] = True
             stop[st.t] = st.stop
+            level[st.t] = sh_arr[st.t]  # 이번에 뚫은 직전 꼭지 가격
         if short:
-            stop, trail = -stop, -trail
+            stop, trail, level = -stop, -trail, -level
         r = real.reindex(idx)
         pos_map = pd.Series(np.arange(len(df)), index=df.index).reindex(idx)
         has = pos_map.notna().to_numpy()
@@ -86,7 +90,7 @@ def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01",
             sym=s, o=r["open"].to_numpy(), h=r["high"].to_numpy(), l=r["low"].to_numpy(),
             c=r["close"].ffill().to_numpy(), has=has,
             signal=expand(sig, False).astype(bool), init_stop=expand(stop, np.nan),
-            trail=expand(trail, np.nan),
+            trail=expand(trail, np.nan), level=expand(level, np.nan),
             last_state=int(ctx.state[-1]),
             last_trigger=float(-ctx.lv["sh"].iloc[-1] if short else ctx.lv["sh"].iloc[-1]),
             last_htf=int(htf[-1]),

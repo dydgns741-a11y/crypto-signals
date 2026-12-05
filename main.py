@@ -140,6 +140,13 @@ def cmd_shorts(args):
     print(f"\n리포트: {path}")
 
 
+def cmd_pullback(args):
+    from cryptobt import pullback
+    print("지정가 분할 진입 시험 (12개 설정 × 진입 방식 7가지)")
+    path = pullback.run()
+    print(f"\n리포트: {path}")
+
+
 def cmd_aoa(args):
     try:
         from cryptobt import aoa
@@ -225,6 +232,9 @@ def main(argv=None):
 
     sp = sub.add_parser("shorts", help="BTC 하락장일 때 숏(하락 베팅) 추가 시험")
     sp.set_defaults(func=cmd_shorts)
+
+    sp = sub.add_parser("pullback", help="돌파 후 되돌림 지정가·분할 진입 시험")
+    sp.set_defaults(func=cmd_pullback)
 
     sp = sub.add_parser("aoa", help="워뇨띠(BitMEX aoa) 공개 거래내역 분석 (data/aoa 필요)")
     sp.set_defaults(func=cmd_aoa)
