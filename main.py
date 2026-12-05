@@ -133,6 +133,11 @@ def cmd_signals(args):
     print(f"\n저장: {path}")
 
 
+def cmd_telegram(args):
+    from cryptobt.notify import setup_check
+    setup_check()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="바이낸스 일봉 크립토 전략 백테스트")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -198,6 +203,9 @@ def main(argv=None):
     sp = sub.add_parser("signals", help="최종 운용안 기준 지금 보유할 코인·손절가·새 신호 (알림용)")
     sp.add_argument("--site", default=None, help="대시보드 웹페이지를 만들 폴더 (예: site)")
     sp.set_defaults(func=cmd_signals)
+
+    sp = sub.add_parser("telegram", help="텔레그램 봇 연결 확인 (대화방 번호 찾기 + 시험 메시지)")
+    sp.set_defaults(func=cmd_telegram)
 
     args = p.parse_args(argv)
     args.func(args)

@@ -55,6 +55,16 @@ python main.py signals
 - 저장소 Settings → Pages → Source를 **GitHub Actions**로 설정해야 함
 - Actions 탭 → dashboard → Run workflow 로 수동 실행 가능
 - 저장소에 60일 동안 변경이 없으면 GitHub가 예약 실행을 자동으로 멈춤 → Actions 탭에서 다시 켜기
+- 대시보드 구성: 신호 탭(시장 상태·보유·신규·코인별 대기 현황·가상 계좌·차트·기록) / 백테스트 상세 탭(비교·연도별·거래 통계·코인별·최근 거래)
+
+## 텔레그램 알림
+신호가 바뀔 때만(하락장 전환/해제, 새 매수, 보유 변화, 손절가 올림) + 하루 한 번(한국시간 9시 봉) 현황을 보냄.
+1. 텔레그램에서 `@BotFather` → `/newbot` → 봇 이름 정하기 → **봇 토큰** 받기
+2. 만든 봇에게 아무 메시지나 보내기
+3. 대화방 번호 확인 + 시험 메시지: `$env:TELEGRAM_BOT_TOKEN = "토큰"; python main.py telegram`
+4. 저장소 비밀값 등록 (값은 화면에 안 남게 직접 입력):
+   `gh secret set TELEGRAM_BOT_TOKEN` / `gh secret set TELEGRAM_CHAT_ID`
+   (또는 저장소 Settings → Secrets and variables → Actions → New repository secret)
 
 ## 구조
 | 파일 | 역할 |

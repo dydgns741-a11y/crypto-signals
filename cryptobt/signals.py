@@ -53,12 +53,18 @@ class State:
     entries: pd.DataFrame       # 설정별 다음 봉 진입 예정
     equity: pd.Series           # 최종 운용안 자산 곡선 (2018~, 시작=1)
     btc_hold: pd.Series         # 비교: BTC 단순 보유 (같은 시간축, 시작=1)
+    equity_nodef: pd.Series | None = None  # 비교: 하락장 스위치 없이 12개 설정
+    watch: pd.DataFrame | None = None      # 설정×코인별 추세 상태 (대기 현황표)
+    trades: pd.DataFrame | None = None     # 운용안 백테스트 거래 목록 (설정별)
+
+
+LIVE_START = "2026-12-06"  # 대시보드 운영 시작일 → 이후 구간이 '가상 계좌(실전 검증)'
 
 
 def compute(interval: str = "4h", log=print) -> State:
     settings = list(product(KS, HTF_KS))
     share = 1 / len(settings)
-    holds, entries, rets = [], [], []
+    holds, entries, rets, rets_nd, watch, trades = [], [], [], [], [], []
     bear_now = flip_now = None
     for k, hk in settings:
         idx, coins = pf.prepare(COINS, interval, k=k, htf_k=hk, log=lambda *_: None)
@@ -70,11 +76,19 @@ def compute(interval: str = "4h", log=print) -> State:
             btc_c = pd.Series(coins[0].c, index=idx)
         res = pf.run(idx, coins, risk=RISK, heat_cap=HEAT, risk_scale=scale, exit_all=flip)
         rets.append(res.equity.pct_change().fillna(0.0))
+        nd = pf.run(idx, coins, risk=RISK, heat_cap=HEAT)
+        rets_nd.append(nd.equity.pct_change().fillna(0.0))
+        if len(res.trades):
+            trades.append(res.trades[res.trades["reason"] != "end"].assign(setting=f"{k}/{hk}"))
         held = set()
         for p in res.open_positions:
             held.add(p["coin"])
             holds.append({**p, "setting": f"{k}/{hk}", "acct_weight": p["weight"] * share,
                           "acct_risk": p["risk_to_stop"] * share})
+        for cd in coins:
+            watch.append({"coin": cd.sym, "setting": f"{k}/{hk}", "state": cd.last_state,
+                          "trigger": cd.last_trigger, "htf": cd.last_htf, "last": cd.c[-1],
+                          "held": cd.sym in held})
         if not flip_now:  # 하락장 전환 순간이면 전부 매도, 신규 없음
             for cd in coins:  # 마지막 봉 종가에 새 신호 → 다음 봉 시가 진입 예정
                 if cd.sym in held or not cd.has[-1] or not cd.signal[-1]:
@@ -94,7 +108,9 @@ def compute(interval: str = "4h", log=print) -> State:
         bar_open_kst=idx[-1] + KST, bar_close_kst=idx[-1] + step + KST,
         bear=bear_now, flip=flip_now, btc_close=btc, btc_sma100=btc.rolling(100).mean(),
         holds=pd.DataFrame(holds), entries=pd.DataFrame(entries),
-        equity=(1 + pd.concat(rets, axis=1).mean(axis=1)).cumprod(), btc_hold=btc_c / btc_c.iloc[0])
+        equity=(1 + pd.concat(rets, axis=1).mean(axis=1)).cumprod(), btc_hold=btc_c / btc_c.iloc[0],
+        equity_nodef=(1 + pd.concat(rets_nd, axis=1).mean(axis=1)).cumprod(),
+        watch=pd.DataFrame(watch), trades=pd.concat(trades, ignore_index=True) if trades else pd.DataFrame())
 
 
 # ---- 요약 표 (마크다운·대시보드 공용) ----
@@ -125,6 +141,39 @@ def entry_summary(E: pd.DataFrame, blocked: bool) -> pd.DataFrame:
         return pd.DataFrame()
     return sub.groupby("coin").agg(설정수=("setting", "count"), 비중=("acct_weight", "sum"),
                                   최저손절=("stop", "min"), 최고손절=("stop", "max"), 현재가=("last", "last"))
+
+
+def watch_summary(W: pd.DataFrame | None) -> pd.DataFrame:
+    """코인별 대기 현황: 몇 개 설정이 상승 추세인지, 다음 매수 신호까지 얼마나 남았는지."""
+    if W is None or W.empty:
+        return pd.DataFrame()
+    rows = []
+    for c, sub in W.groupby("coin", sort=False):
+        last = float(sub["last"].iloc[0])
+        up = int((sub["state"] == 1).sum())
+        htf_up = int((sub["htf"] == 1).sum())
+        cand = sub[(sub["state"] != 1) & (sub["htf"] == 1) & sub["trigger"].notna()]
+        wait = sub[(sub["state"] != 1) & sub["trigger"].notna()]
+        if not cand.empty:
+            trig = float(cand["trigger"].min())
+            note = "일봉 통과 — 이 가격 위로 마감하면 신호"
+        elif not wait.empty:
+            trig = float(wait["trigger"].min())
+            note = "일봉 하락 중 — 일봉도 돌아서야 신호"
+        else:
+            trig = np.nan
+            note = "이미 상승 추세 — 한 번 꺾인 뒤 새 신호"
+        rows.append({"coin": c, "현재가": last, "상승설정": up, "일봉상승": htf_up, "돌파가": trig,
+                     "거리": trig / last - 1 if trig == trig else np.nan, "보유": bool(sub["held"].any()),
+                     "설명": note, "후보": not cand.empty})
+    df = pd.DataFrame(rows).set_index("coin")
+    return df.sort_values(["후보", "거리"], ascending=[False, True])
+
+
+def bear_exit_level(s: State) -> tuple[float, float]:
+    """하락장 해제 조건: BTC 일봉 종가 > 100일선. (필요한 가격, 지금 대비 %)"""
+    lvl = float(s.btc_sma100.iloc[-1])
+    return lvl, lvl / float(s.btc_close.iloc[-1]) - 1
 
 
 def status_text(s: State) -> tuple[str, str]:
@@ -203,7 +252,8 @@ def append_log(s: State) -> Path:
            "하락장": s.bear, "하락장전환": s.flip,
            "투입비중": round(float(g["비중"].sum()) if not g.empty else 0.0, 4),
            "보유": ";".join(f"{short(c)}:{w * 100:.1f}%" for c, w in g["비중"].items()) if not g.empty else "",
-           "신규": ";".join(short(c) for c in ent.index) if not ent.empty else ""}
+           "신규": ";".join(short(c) for c in ent.index) if not ent.empty else "",
+           "모의자산": round(float(s.equity.iloc[-1]), 6), "BTC": round(float(s.btc_hold.iloc[-1]), 6)}
     old = pd.read_csv(path, encoding="utf-8-sig") if path.exists() else pd.DataFrame()
     if not old.empty and "기준봉" in old:
         old = old[old["기준봉"] != rec["기준봉"]]
@@ -215,6 +265,8 @@ def run(interval: str = "4h", site_dir: Path | None = None, log=print) -> Path:
     s = compute(interval, log)
     path = write_markdown(s)
     log_path = append_log(s)
+    from .notify import notify
+    log(f"  텔레그램: {notify(s)}")
     if site_dir is not None:
         from .dashboard import write_site
         write_site(s, Path(site_dir), log_path)

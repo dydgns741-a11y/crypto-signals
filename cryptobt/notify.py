@@ -1,0 +1,151 @@
+"""텔레그램 알림. 신호 점검 결과가 '바뀌었을 때만' 메시지를 보낸다.
+
+보내는 경우
+  - 시장 상태 변화 (정상 ↔ 하락장, 하락장 전환 = 전부 매도)
+  - 다음 봉 시가에 새로 살 코인이 생김
+  - 보유 코인이 늘거나 줄어듦 (손절 등)
+  - 보유 코인의 손절가가 올라감
+  - 하루 한 번 (한국시간 아침 9시 봉) 짧은 현황 요약
+
+환경 변수 (GitHub 저장소 Settings → Secrets 에 등록)
+  TELEGRAM_BOT_TOKEN : BotFather 가 준 봇 토큰
+  TELEGRAM_CHAT_ID   : 메시지를 받을 대화방 번호 (python main.py telegram 으로 확인)
+둘 중 하나라도 없으면 아무것도 보내지 않는다.
+이전 상태는 reports/notify_state.json 에 저장한다.
+"""
+from __future__ import annotations
+
+import json
+import os
+
+import requests
+
+from .signals import (REPORT_DIR, State, bear_exit_level, entry_summary, fmt_price, hold_summary, short,
+                      stop_tranches, watch_summary)
+
+STATE_PATH = REPORT_DIR / "notify_state.json"
+PAGE_URL = "https://dydgns741-a11y.github.io/crypto-signals/"
+API = "https://api.telegram.org/bot{token}/{method}"
+
+
+def _creds() -> tuple[str | None, str | None]:
+    return os.environ.get("TELEGRAM_BOT_TOKEN") or None, os.environ.get("TELEGRAM_CHAT_ID") or None
+
+
+def send(text: str, token: str, chat_id: str) -> None:
+    r = requests.post(API.format(token=token, method="sendMessage"),
+                      json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True}, timeout=20)
+    if not r.ok:
+        raise RuntimeError(f"텔레그램 전송 실패: {r.status_code} {r.text[:200]}")
+
+
+def snapshot(s: State) -> dict:
+    g = hold_summary(s.holds)
+    stops = {}
+    for t in stop_tranches(s.holds):
+        stops.setdefault(short(t["coin"]), []).append(round(float(t["stop"]), 8))
+    ent = entry_summary(s.entries, False)
+    return {"bar": f"{s.bar_close_kst:%Y-%m-%d %H:%M}", "bear": s.bear, "flip": s.flip,
+            "holds": {} if (g.empty or s.flip) else {short(c): round(float(w), 4) for c, w in g["비중"].items()},
+            "stops": {} if s.flip else stops,
+            "entries": [short(c) for c in ent.index] if not ent.empty else []}
+
+
+def build_messages(s: State, prev: dict | None, cur: dict) -> list[str]:
+    head = f"[크립토 신호] {cur['bar']} 마감 봉 기준"
+    parts = []
+    if s.flip:
+        parts.append("🔴 하락장 전환! BTC가 100일선 아래로 내려갔습니다.\n→ 다음 봉 시가에 보유 코인 전부 매도, 신규 진입 중지")
+    elif prev is not None and prev.get("bear") and not s.bear:
+        parts.append("🟢 하락장 해제! BTC가 100일선 위로 올라왔습니다.\n→ 이제 매수 신호가 나면 진입합니다")
+
+    if cur["entries"]:
+        ent = entry_summary(s.entries, False)
+        lines = [f"• {short(c)}: 계좌의 약 {r['비중'] * 100:.1f}% 매수, 손절가 "
+                 + (fmt_price(r["최저손절"]) if r["최저손절"] == r["최고손절"]
+                    else f"{fmt_price(r['최저손절'])}~{fmt_price(r['최고손절'])}")
+                 for c, r in ent.iterrows()]
+        if prev is None or set(cur["entries"]) != set(prev.get("entries", [])) or cur["bar"] != prev.get("bar"):
+            parts.append("🛒 다음 4시간봉 시가에 살 코인\n" + "\n".join(lines))
+
+    if prev is not None and not s.flip:
+        old, new = set(prev.get("holds", {})), set(cur["holds"])
+        if new - old:
+            parts.append("➕ 새로 보유: " + ", ".join(sorted(new - old)))
+        if old - new:
+            parts.append("➖ 보유 끝 (손절 또는 매도): " + ", ".join(sorted(old - new)))
+        raised = []
+        for c, st in cur["stops"].items():
+            before = prev.get("stops", {}).get(c)
+            if before and c in old and max(st) > max(before):
+                raised.append(f"• {c}: 손절가 " + " / ".join(fmt_price(v) for v in st))
+        if raised:
+            parts.append("⬆️ 손절가 올림 (주문 수정 필요)\n" + "\n".join(raised))
+
+    daily = s.bar_close_kst.hour == 9 and (prev is None or prev.get("daily") != cur["bar"][:10])
+    if daily or prev is None:
+        lvl, gap = bear_exit_level(s)
+        w = sum(cur["holds"].values())
+        market = "하락장 (신규 진입 중지)" if s.bear else "정상"
+        lines = [f"📋 현황: 시장 {market}, 투입 비중 {w * 100:.1f}%, 보유 {len(cur['holds'])}개"]
+        if s.bear:
+            lines.append(f"하락장 해제 조건: BTC 일봉 종가 {lvl:,.0f} 이상 (지금보다 {gap * 100:+.1f}%)")
+        ws = watch_summary(s.watch)
+        near = ws[ws["후보"]].head(3) if not ws.empty else ws
+        if not near.empty:
+            lines.append("신호에 가까운 코인: " + ", ".join(f"{short(c)} {r['거리'] * 100:+.1f}%" for c, r in near.iterrows()))
+        parts.append("\n".join(lines))
+        cur["daily"] = cur["bar"][:10]
+    elif prev is not None:
+        cur["daily"] = prev.get("daily")
+
+    if not parts:
+        return []
+    return [head + "\n\n" + "\n\n".join(parts) + f"\n\n대시보드: {PAGE_URL}\n(알림용 — 주문은 직접 판단)"]
+
+
+def notify(s: State) -> str:
+    prev = json.loads(STATE_PATH.read_text(encoding="utf-8")) if STATE_PATH.exists() else None
+    cur = snapshot(s)
+    msgs = build_messages(s, prev, cur)
+    token, chat = _creds()
+    REPORT_DIR.mkdir(exist_ok=True)
+    if not token or not chat:
+        STATE_PATH.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+        return "설정 안 됨 (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 없음) — 건너뜀"
+    try:
+        for m in msgs:
+            send(m, token, chat)
+    except Exception as e:  # 알림 실패가 대시보드 갱신을 막지 않도록
+        return f"오류: {e}"
+    STATE_PATH.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+    return f"{len(msgs)}건 보냄" if msgs else "바뀐 것 없음 — 안 보냄"
+
+
+def setup_check() -> None:
+    """봇 연결 확인: 대화방 번호 찾기 + 시험 메시지 보내기."""
+    token, chat = _creds()
+    if not token:
+        print("TELEGRAM_BOT_TOKEN 환경 변수가 없습니다.")
+        return
+    me = requests.get(API.format(token=token, method="getMe"), timeout=20).json()
+    if not me.get("ok"):
+        print("봇 토큰이 올바르지 않습니다:", me.get("description"))
+        return
+    print(f"봇 확인: @{me['result']['username']}")
+    if not chat:
+        up = requests.get(API.format(token=token, method="getUpdates"), timeout=20).json()
+        chats = {}
+        for u in up.get("result", []):
+            m = u.get("message") or u.get("channel_post") or {}
+            c = m.get("chat")
+            if c:
+                chats[c["id"]] = c.get("title") or c.get("first_name") or c.get("username") or ""
+        if not chats:
+            print("대화방을 못 찾았습니다. 텔레그램에서 봇에게 아무 메시지(예: 안녕)를 보낸 뒤 다시 실행하세요.")
+            return
+        for cid, name in chats.items():
+            print(f"대화방 번호(TELEGRAM_CHAT_ID): {cid}  ({name})")
+        chat = str(next(iter(chats)))
+    send("✅ 크립토 신호 봇 연결 완료. 신호가 바뀔 때마다 여기로 알려드립니다.", token, chat)
+    print("시험 메시지를 보냈습니다. 텔레그램을 확인하세요.")

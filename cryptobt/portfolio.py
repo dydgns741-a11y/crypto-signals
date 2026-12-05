@@ -31,6 +31,10 @@ class CoinData:
     signal: np.ndarray       # 이 봉 종가에 매수 신호가 확인됨 (다음 봉 시가 진입)
     init_stop: np.ndarray    # 신호 시 손절가
     trail: np.ndarray        # 추적 손절 후보 (이 봉 종가에 알게 된 값)
+    # 마지막 마감 봉 기준 상태 (대기 현황표용)
+    last_state: int = 0          # +1 상승 추세 / -1 하락 / 0 미정
+    last_trigger: float = np.nan  # 넘으면 상승 전환되는 가격 (최근 스윙 고점)
+    last_htf: int = 0            # 큰 시간봉(일봉) 추세 +1 상승
 
 
 def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01", k: int = 5,
@@ -67,6 +71,8 @@ def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01",
             c=r["close"].ffill().to_numpy(), has=has,
             signal=expand(sig, False).astype(bool), init_stop=expand(stop, np.nan),
             trail=expand(trail, np.nan),
+            last_state=int(ctx.state[-1]), last_trigger=float(ctx.lv["sh"].iloc[-1]),
+            last_htf=int(htf[-1]),
         ))
     log(f"  시간축: {idx[0]} ~ {idx[-1]} ({len(idx):,}봉), 코인 {len(coins)}개")
     return idx, coins
