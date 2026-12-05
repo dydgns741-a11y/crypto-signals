@@ -1,0 +1,217 @@
+"""신호 점검 결과를 정적 웹페이지(대시보드) 한 장으로 만든다. GitHub Pages 에 그대로 올릴 수 있다."""
+from __future__ import annotations
+
+import html
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from . import portfolio as pf
+from .signals import KST, State, entry_summary, fmt_price, hold_summary, short, status_text, stop_tranches
+
+STATUS = {"good": ("●", "정상", "var(--good)"), "warning": ("▲", "하락장", "var(--warning)"),
+          "critical": ("■", "전부 매도", "var(--critical)")}
+
+
+def _e(v) -> str:
+    return html.escape(str(v))
+
+
+def _table(head: list[str], rows: list[list], num_cols: set[int] = frozenset()) -> str:
+    th = "".join(f'<th class="{"num" if i in num_cols else ""}">{_e(h)}</th>' for i, h in enumerate(head))
+    body = "".join("<tr>" + "".join(f'<td class="{"num" if i in num_cols else ""}">{_e(c)}</td>'
+                                    for i, c in enumerate(r)) + "</tr>" for r in rows)
+    return f'<div class="tbl"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+def _series_json(s: pd.Series, digits: int = 6) -> tuple[list[str], list[float]]:
+    s = s.dropna()
+    return [d.strftime("%Y-%m-%d") for d in s.index], [round(float(v), digits) for v in s.to_numpy()]
+
+
+def write_site(s: State, site: Path, log_path: Path) -> Path:
+    site.mkdir(parents=True, exist_ok=True)
+    level, msg = status_text(s)
+    icon, label, color = STATUS[level]
+    gap = s.btc_close.iloc[-1] / s.btc_sma100.iloc[-1] - 1
+    g = hold_summary(s.holds)
+    weight = 0.0 if g.empty or s.flip else float(g["비중"].sum())
+    m_all = pf.metrics(s.equity, 2190)
+    m_rec = pf.metrics(s.equity.loc["2024-04-01":], 2190)
+
+    # 차트 데이터 (일 단위로 줄임)
+    eq_d = s.equity.groupby(s.equity.index.date).last()
+    bh_d = s.btc_hold.groupby(s.btc_hold.index.date).last()
+    eq_d.index = pd.to_datetime(eq_d.index)
+    bh_d.index = pd.to_datetime(bh_d.index)
+    x1, y_eq = _series_json(eq_d, 4)
+    _, y_bh = _series_json(bh_d.reindex(eq_d.index).ffill(), 4)
+    last_year = s.btc_close.index[-1] - pd.Timedelta(days=365)
+    bc = s.btc_close.loc[last_year:]
+    x2, y_btc = _series_json(bc, 0)
+    _, y_sma = _series_json(s.btc_sma100.reindex(bc.index), 0)
+    charts = {
+        "equity": {"x": x1, "log": True, "fmt": "x", "series": [
+            {"name": "운용안 (12개 설정 + 하락장 스위치)", "values": y_eq, "color": "var(--s1)"},
+            {"name": "BTC 단순 보유", "values": y_bh, "color": "var(--s2)"}]},
+        "btc": {"x": x2, "log": False, "fmt": "usd", "series": [
+            {"name": "BTC 일봉 종가", "values": y_btc, "color": "var(--s1)"},
+            {"name": "100일선 (최근 100일 평균)", "values": y_sma, "color": "var(--s2)"}]},
+    }
+
+    # 보유 / 손절 / 신규 표
+    if g.empty or s.flip:
+        hold_html = f'<p class="empty">{"보유할 코인 없음" if g.empty else "전부 매도 예정"}</p>'
+    else:
+        hold_html = _table(["코인", "계좌 대비 보유 비중", "보유 중인 설정 (12개 중)", "현재가", "최초 진입"],
+                           [[short(c), f"{r['비중'] * 100:.1f}%", int(r["설정수"]), fmt_price(r["현재가"]),
+                             f"{r['최초진입'] + KST:%m-%d %H:%M}"] for c, r in g.iterrows()], {1, 2, 3})
+        hold_html += "<h3>손절가 — 보유량을 이 비중대로 나눠서 각각 걸기</h3>" + _table(
+            ["코인", "손절가", "계좌 대비 비중", "해당 설정"],
+            [[short(t["coin"]), fmt_price(t["stop"]), f"{t['비중'] * 100:.1f}%", t["설정"]]
+             for t in stop_tranches(s.holds)], {1, 2})
+    ent = entry_summary(s.entries, False)
+    ent_b = entry_summary(s.entries, True)
+
+    def ent_table(e):
+        return _table(["코인", "신호 난 설정 수", "대략 매수 비중", "손절가 범위", "현재가"],
+                      [[short(c), int(r["설정수"]), f"{r['비중'] * 100:.1f}%",
+                        fmt_price(r["최저손절"]) if r["최저손절"] == r["최고손절"]
+                        else f"{fmt_price(r['최저손절'])} ~ {fmt_price(r['최고손절'])}", fmt_price(r["현재가"])]
+                       for c, r in e.iterrows()], {1, 2, 4})
+    ent_html = ent_table(ent) if not ent.empty else '<p class="empty">새로 살 코인 없음</p>'
+    if not ent_b.empty:
+        ent_html += "<h3>하락장이라 건너뛴 신호 (참고)</h3>" + ent_table(ent_b)
+
+    lg = pd.read_csv(log_path, encoding="utf-8-sig").tail(30).iloc[::-1] if log_path.exists() else pd.DataFrame()
+    log_html = _table(["기준 봉 마감", "시장", "투입 비중", "보유", "신규"],
+                      [[r["기준봉"], "하락장" if str(r["하락장"]) == "True" else "정상",
+                        f"{float(r['투입비중']) * 100:.1f}%" if "투입비중" in r and pd.notna(r["투입비중"]) else "-",
+                        r["보유"] if pd.notna(r["보유"]) else "", r["신규"] if pd.notna(r["신규"]) else ""]
+                       for _, r in lg.iterrows()], {2}) if not lg.empty else '<p class="empty">기록 없음</p>'
+
+    tiles = [
+        ("시장 상태", f'<span style="color:{color}">{icon}</span> {label}', msg),
+        ("BTC vs 100일선", f"{gap * 100:+.1f}%",
+         f"종가 {s.btc_close.iloc[-1]:,.0f} / 100일선 {s.btc_sma100.iloc[-1]:,.0f}"),
+        ("지금 투입 비중", f"{weight * 100:.1f}%", f"보유 코인 {0 if g.empty or s.flip else len(g)}개"),
+        ("백테스트 (2018~)", f"연 {m_all['CAGR'] * 100:.1f}%",
+         f"최대 낙폭 {m_all['MDD'] * 100:.1f}% · 최근(2024.4~) 연 {m_rec['CAGR'] * 100:.1f}%"),
+    ]
+    tiles_html = "".join(f'<div class="tile"><div class="tl">{_e(t)}</div><div class="tv">{v}</div>'
+                         f'<div class="ts">{_e(sub)}</div></div>' for t, v, sub in tiles)
+
+    page = TEMPLATE.replace("{{TILES}}", tiles_html).replace("{{HOLD}}", hold_html) \
+        .replace("{{ENTRY}}", ent_html).replace("{{LOG}}", log_html) \
+        .replace("{{UPDATED}}", f"{s.now_kst:%Y-%m-%d %H:%M}") \
+        .replace("{{BAR}}", f"{s.bar_open_kst:%m-%d %H:%M} ~ {s.bar_close_kst:%m-%d %H:%M}") \
+        .replace("{{DATA}}", json.dumps(charts, ensure_ascii=False))
+    path = site / "index.html"
+    path.write_text(page, encoding="utf-8")
+    return path
+
+
+TEMPLATE = r"""<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>크립토 신호 대시보드</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--surface:#ffffff;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;--axis:#c2c2c2;
+--border:rgba(11,11,11,0.10);--s1:#257de0;--s2:#f47230;--good:#0aac23;--warning:#fbb315;--critical:#dc3c3d}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;
+--grid:#303030;--axis:#474747;--border:rgba(255,255,255,0.10);--s1:#338ced;--s2:#e76624}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI","Malgun Gothic",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}h3{font-size:14px;margin:18px 0 8px;color:var(--ink2);font-weight:600}
+.meta{color:var(--ink2);font-size:13px;margin-bottom:16px}
+.warn{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--ink2);margin-bottom:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+.tile,.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.card{margin-bottom:16px}
+.tl{font-size:13px;color:var(--ink2)}.tv{font-size:24px;font-weight:650;margin:2px 0}.ts{font-size:12px;color:var(--ink2)}
+.tbl{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--grid);white-space:nowrap}
+th{color:var(--ink2);font-weight:600;font-size:13px}.num{text-align:right;font-variant-numeric:tabular-nums}
+.empty{color:var(--ink2);margin:4px 0}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--ink2);margin-bottom:6px}
+.legend i{display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:6px;border-radius:1px}
+.chart{position:relative}.chart svg{display:block;width:100%;height:280px}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--border);border-radius:8px;
+padding:6px 10px;font-size:12px;box-shadow:0 2px 8px rgba(0,0,0,.12);display:none;white-space:nowrap}
+.tip b{display:block;margin-bottom:2px}.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+details{margin-top:8px}summary{cursor:pointer;color:var(--ink2);font-size:13px}
+.gloss{font-size:13px;color:var(--ink2)}.gloss li{margin:3px 0}
+</style></head><body><main>
+<h1>크립토 신호 대시보드</h1>
+<div class="meta">마지막 업데이트 {{UPDATED}} (한국시간) · 기준 4시간봉 {{BAR}} · 4시간마다 자동 갱신</div>
+<div class="warn">알림용 페이지입니다. 주문 기능은 없고, 실제 매매는 직접 판단하세요. 백테스트(과거 데이터 시험) 결과는 미래 수익을 보장하지 않습니다.</div>
+<div class="tiles">{{TILES}}</div>
+<div class="card"><h2>지금 보유해야 할 코인</h2>{{HOLD}}</div>
+<div class="card"><h2>다음 4시간봉 시가에 새로 살 코인</h2>{{ENTRY}}</div>
+<div class="card"><h2>BTC 가격과 100일선 (최근 1년)</h2><div class="chart" id="btc"></div>
+<p class="gloss">BTC 종가가 100일선 아래로 내려가면 하락장으로 보고 신규 진입을 멈춥니다.</p></div>
+<div class="card"><h2>운용안 백테스트 자산 곡선 (2018~, 시작=1, 로그 눈금)</h2><div class="chart" id="equity"></div>
+<p class="gloss">로그 눈금: 같은 높이 차이 = 같은 비율의 변화. 수수료·슬리피지 포함, 레버리지 없음.</p></div>
+<div class="card"><h2>최근 기록 (최대 30회)</h2>{{LOG}}</div>
+<div class="card"><h2>용어 풀이</h2><ul class="gloss">
+<li><b>운용안</b>: 13개 코인, 4시간봉. 직전 꼭지(스윙 고점)를 뚫고 추세가 위로 꺾이면 매수, 직전 바닥(스윙 저점)을 손절가로 두고 따라 올림</li>
+<li><b>12개 설정</b>: 꼭지·바닥을 판정하는 봉 수(3·5·8·13) × 일봉 추세 판정 봉 수(2·3·5). 하나만 고르지 않고 자금을 12등분해 모두 운용</li>
+<li><b>설정 표기 5/3</b>: 4시간봉 꼭지·바닥 판정 5봉 / 일봉 판정 3봉</li>
+<li><b>거래당 위험 1%</b>: 손절되면 (그 설정 몫 자금의) 1%를 잃도록 수량을 정함</li>
+<li><b>100일선</b>: BTC 최근 100일 종가 평균</li>
+<li><b>최대 낙폭</b>: 고점 대비 가장 크게 빠졌던 비율</li></ul></div>
+</main>
+<script>
+const DATA = {{DATA}};
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v.replace(/var\((.*)\)/,'$1')).trim();
+function fmtV(v, f){ if(f==='usd') return '$'+Math.round(v).toLocaleString(); return v>=10? v.toFixed(1)+'배' : v.toFixed(2)+'배'; }
+function draw(id){
+  const d = DATA[id], el = document.getElementById(id);
+  const lg = document.createElement('div'); lg.className='legend';
+  lg.innerHTML = d.series.map(s=>`<span><i style="background:${s.color}"></i>${s.name}</span>`).join('');
+  el.before(lg);
+  const W = el.clientWidth || 800, H = 280, m = {l:64, r:16, t:10, b:26};
+  const n = d.x.length, tx = i => m.l + (W-m.l-m.r) * i/(n-1);
+  const all = d.series.flatMap(s=>s.values).filter(v=>v>0);
+  let lo = Math.min(...all), hi = Math.max(...all);
+  const f = d.log ? Math.log : (v=>v);
+  if(!d.log){ const p=(hi-lo)*0.05; lo-=p; hi+=p; }
+  const ty = v => m.t + (H-m.t-m.b) * (1 - (f(v)-f(lo))/(f(hi)-f(lo)));
+  let g = '';
+  // 눈금
+  let ticks = [];
+  if(d.log){ for(let e=Math.floor(Math.log10(lo)); e<=Math.ceil(Math.log10(hi)); e++) [1,2,5].forEach(k=>{const v=k*10**e; if(v>=lo&&v<=hi) ticks.push(v);}); }
+  else { const st = Math.pow(10, Math.floor(Math.log10((hi-lo)/4))); const step = [1,2,5,10].map(k=>k*st).find(s=>(hi-lo)/s<=6); for(let v=Math.ceil(lo/step)*step; v<=hi; v+=step) ticks.push(v); }
+  ticks.forEach(v=>{ const y=ty(v); g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y}" y2="${y}" stroke="var(--grid)" stroke-width="1"/>`+
+    `<text x="${m.l-8}" y="${y+4}" text-anchor="end" font-size="11" fill="var(--ink2)">${fmtV(v,d.fmt)}</text>`; });
+  // x 눈금 (연/월)
+  let lastLab = '';
+  const yearly = n > 500;
+  d.x.forEach((x,i)=>{ const lab = yearly ? x.slice(0,4) : x.slice(0,7); if(lab!==lastLab && (yearly || x.slice(5,7)%2===1)){ if(lastLab!==''){
+     g+=`<text x="${tx(i)}" y="${H-8}" text-anchor="middle" font-size="11" fill="var(--ink2)">${yearly?lab:lab.slice(2).replace('-','.')}</text>`;} lastLab = lab; }});
+  g += `<line x1="${m.l}" x2="${W-m.r}" y1="${H-m.b}" y2="${H-m.b}" stroke="var(--axis)"/>`;
+  d.series.forEach(s=>{ let p=''; s.values.forEach((v,i)=>{ if(v>0) p += (p?'L':'M')+tx(i).toFixed(1)+','+ty(v).toFixed(1); });
+    g += `<path d="${p}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`; });
+  g += `<line id="${id}-x" y1="${m.t}" y2="${H-m.b}" stroke="var(--axis)" stroke-dasharray="3 3" visibility="hidden"/>`;
+  d.series.forEach((s,k)=>{ g += `<circle id="${id}-d${k}" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>`; });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${g}<rect x="${m.l}" y="0" width="${W-m.l-m.r}" height="${H}" fill="transparent" id="${id}-hit"/></svg><div class="tip" id="${id}-tip"></div>`;
+  const svg = el.querySelector('svg'), tip = document.getElementById(id+'-tip'), xl = document.getElementById(id+'-x');
+  function move(ev){
+    const r = svg.getBoundingClientRect(), px = (ev.touches?ev.touches[0].clientX:ev.clientX) - r.left;
+    const sx = px * W / r.width; const i = Math.max(0, Math.min(n-1, Math.round((sx-m.l)/(W-m.l-m.r)*(n-1))));
+    xl.setAttribute('x1', tx(i)); xl.setAttribute('x2', tx(i)); xl.setAttribute('visibility','visible');
+    d.series.forEach((s,k)=>{ const c=document.getElementById(`${id}-d${k}`); const v=s.values[i];
+      if(v>0){ c.setAttribute('cx',tx(i)); c.setAttribute('cy',ty(v)); c.setAttribute('visibility','visible'); } else c.setAttribute('visibility','hidden'); });
+    tip.innerHTML = `<b>${d.x[i]}</b>` + d.series.map(s=>`<div><i style="background:${s.color}"></i>${s.name}: ${s.values[i]>0?fmtV(s.values[i],d.fmt):'-'}</div>`).join('');
+    tip.style.display='block'; const left = tx(i)/W*r.width; tip.style.left = (left > r.width*0.6 ? left - tip.offsetWidth - 12 : left + 12) + 'px'; tip.style.top = '8px';
+  }
+  function leave(){ tip.style.display='none'; xl.setAttribute('visibility','hidden'); d.series.forEach((s,k)=>document.getElementById(`${id}-d${k}`).setAttribute('visibility','hidden')); }
+  svg.addEventListener('mousemove', move); svg.addEventListener('touchmove', move, {passive:true});
+  svg.addEventListener('mouseleave', leave); svg.addEventListener('touchend', leave);
+}
+['btc','equity'].forEach(draw);
+</script></body></html>
+"""
