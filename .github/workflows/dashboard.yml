@@ -1,0 +1,61 @@
+# 4시간봉이 마감될 때마다 신호를 점검하고 대시보드(GitHub Pages)를 갱신한다.
+name: dashboard
+
+on:
+  schedule:
+    # 4시간봉 마감(UTC 0·4·8·12·16·20시) 7분 뒤. GitHub 사정으로 수십 분 늦게 돌 수 있음
+    - cron: "7 0,4,8,12,16,20 * * *"
+  workflow_dispatch: {}   # Actions 탭에서 수동 실행
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: dashboard
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # 시세 캐시와 실행 기록을 실행 사이에 이어 쓰기 (없으면 처음부터 다시 받음)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            data
+            reports/signals_log.csv
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: 신호 점검 + 대시보드 생성
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python main.py signals --site site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
