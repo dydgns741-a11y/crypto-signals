@@ -37,16 +37,30 @@ class CoinData:
     last_htf: int = 0            # 큰 시간봉(일봉) 추세 +1 상승
 
 
+def mirror(df: pd.DataFrame) -> pd.DataFrame:
+    """가격을 위아래로 뒤집은 차트 (고가↔저가). 상승 신호 로직을 그대로 쓰면 하락(숏) 신호가 된다."""
+    out = df.copy()
+    out["open"], out["close"] = -df["open"], -df["close"]
+    out["high"], out["low"] = -df["low"], -df["high"]
+    return out
+
+
 def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01", k: int = 5,
-            htf_k: int = 3, use_htf: bool = True, log=print) -> tuple[pd.DatetimeIndex, list[CoinData]]:
+            htf_k: int = 3, use_htf: bool = True, log=print,
+            short: bool = False) -> tuple[pd.DatetimeIndex, list[CoinData]]:
+    """short=True: 뒤집은 차트에서 신호를 찾아 숏 신호로 쓴다.
+    반환되는 가격(o,h,l,c)은 실제 가격, 손절가·추적 손절도 실제 가격(손절은 진입가 위)."""
     htf_itv = {"4h": "1d", "1d": "1w", "1h": "4h"}[interval]
     frames = {}
     for s in symbols:
         frames[s] = data.load(s, start=start, interval=interval)
     idx = pd.DatetimeIndex(sorted(set().union(*[f.index for f in frames.values()])))
     coins = []
-    for s, df in frames.items():
+    for s, real in frames.items():
         hdf = data.load(s, start=start, interval=htf_itv)
+        df = mirror(real) if short else real
+        if short:
+            hdf = mirror(hdf)
         htf = stc.htf_trend_on_base(df, hdf, data.INTERVALS[interval], data.INTERVALS[htf_itv], k=htf_k)
         ctx = su.build_context(df, k=k, htf=htf, with_fvg=False)
         ss, trail = su.breakout_setups(ctx)
@@ -57,7 +71,9 @@ def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01",
         for st in ss:
             sig[st.t] = True
             stop[st.t] = st.stop
-        r = df.reindex(idx)
+        if short:
+            stop, trail = -stop, -trail
+        r = real.reindex(idx)
         pos_map = pd.Series(np.arange(len(df)), index=df.index).reindex(idx)
         has = pos_map.notna().to_numpy()
 
@@ -71,7 +87,8 @@ def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01",
             c=r["close"].ffill().to_numpy(), has=has,
             signal=expand(sig, False).astype(bool), init_stop=expand(stop, np.nan),
             trail=expand(trail, np.nan),
-            last_state=int(ctx.state[-1]), last_trigger=float(ctx.lv["sh"].iloc[-1]),
+            last_state=int(ctx.state[-1]),
+            last_trigger=float(-ctx.lv["sh"].iloc[-1] if short else ctx.lv["sh"].iloc[-1]),
             last_htf=int(htf[-1]),
         ))
     log(f"  시간축: {idx[0]} ~ {idx[-1]} ({len(idx):,}봉), 코인 {len(coins)}개")

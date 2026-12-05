@@ -133,6 +133,13 @@ def cmd_signals(args):
     print(f"\n저장: {path}")
 
 
+def cmd_shorts(args):
+    from cryptobt import shorts
+    print("하락장 숏 시험 (12개 설정 × 롱/숏 방식 비교)")
+    path = shorts.run()
+    print(f"\n리포트: {path}")
+
+
 def cmd_aoa(args):
     try:
         from cryptobt import aoa
@@ -215,6 +222,9 @@ def main(argv=None):
 
     sp = sub.add_parser("telegram", help="텔레그램 봇 연결 확인 (대화방 번호 찾기 + 시험 메시지)")
     sp.set_defaults(func=cmd_telegram)
+
+    sp = sub.add_parser("shorts", help="BTC 하락장일 때 숏(하락 베팅) 추가 시험")
+    sp.set_defaults(func=cmd_shorts)
 
     sp = sub.add_parser("aoa", help="워뇨띠(BitMEX aoa) 공개 거래내역 분석 (data/aoa 필요)")
     sp.set_defaults(func=cmd_aoa)
