@@ -48,17 +48,19 @@ def mirror(df: pd.DataFrame) -> pd.DataFrame:
 
 def prepare(symbols: list[str], interval: str = "4h", start: str = "2018-01-01", k: int = 5,
             htf_k: int = 3, use_htf: bool = True, log=print,
-            short: bool = False) -> tuple[pd.DatetimeIndex, list[CoinData]]:
+            short: bool = False, loader=None) -> tuple[pd.DatetimeIndex, list[CoinData]]:
     """short=True: 뒤집은 차트에서 신호를 찾아 숏 신호로 쓴다.
-    반환되는 가격(o,h,l,c)은 실제 가격, 손절가·추적 손절도 실제 가격(손절은 진입가 위)."""
+    반환되는 가격(o,h,l,c)은 실제 가격, 손절가·추적 손절도 실제 가격(손절은 진입가 위).
+    loader: 데이터 불러오는 함수 (기본 data.load). 상장 폐지 코인 시험에서 다른 함수를 넘김."""
     htf_itv = {"4h": "1d", "1d": "1w", "1h": "4h"}[interval]
+    load = loader or data.load
     frames = {}
     for s in symbols:
-        frames[s] = data.load(s, start=start, interval=interval)
+        frames[s] = load(s, start=start, interval=interval)
     idx = pd.DatetimeIndex(sorted(set().union(*[f.index for f in frames.values()])))
     coins = []
     for s, real in frames.items():
-        hdf = data.load(s, start=start, interval=htf_itv)
+        hdf = load(s, start=start, interval=htf_itv)
         df = mirror(real) if short else real
         if short:
             hdf = mirror(hdf)
@@ -126,6 +128,12 @@ def run(idx: pd.DatetimeIndex, coins: list[CoinData], risk: float = 0.01, heat_c
     trades = []
     last_c = np.full(len(coins), np.nan)
     prev_eq = 1.0
+    # 상장 폐지: 데이터가 전체 끝보다 7일 넘게 일찍 끝난 코인은 마지막 봉 종가에 강제 매도
+    delist_bar = {}
+    for ci, cd in enumerate(coins):
+        hb = np.flatnonzero(cd.has)
+        if len(hb) and idx[-1] - idx[hb[-1]] > pd.Timedelta(days=7):
+            delist_bar[ci] = int(hb[-1])
 
     def close(ci, price, b, reason):
         nonlocal cash_eq
@@ -180,6 +188,9 @@ def run(idx: pd.DatetimeIndex, coins: list[CoinData], risk: float = 0.01, heat_c
                 close(ci, cd.o[b] * (1 - slippage), b, "stop")
             elif cd.l[b] <= p["stop"]:
                 close(ci, p["stop"] * (1 - slippage), b, "stop")
+        for ci in list(pos):
+            if delist_bar.get(ci) == b:
+                close(ci, coins[ci].c[b] * (1 - slippage), b, "delist")
 
         # 3) 추적 손절 갱신, 평가
         for ci, cd in enumerate(coins):

@@ -162,6 +162,13 @@ def cmd_replay(args):
     print(f"\n리포트: {path}")
 
 
+def cmd_universe(args):
+    from cryptobt import universe
+    print("생존 편향 점검 (매달 거래대금 상위 코인, 상장 폐지 코인 포함)")
+    path = universe.run()
+    print(f"\n리포트: {path}")
+
+
 def cmd_aoa(args):
     try:
         from cryptobt import aoa
@@ -257,6 +264,9 @@ def main(argv=None):
     sp = sub.add_parser("replay", help="과거 시점까지 데이터만 잘라 계산 → 전체 계산과 비교 (미래 정보 사용 확인)")
     sp.add_argument("--n", type=int, default=8)
     sp.set_defaults(func=cmd_replay)
+
+    sp = sub.add_parser("universe", help="생존 편향 점검: 그때 기준 거래대금 상위 코인으로 운용 (폐지 코인 포함)")
+    sp.set_defaults(func=cmd_universe)
 
     sp = sub.add_parser("aoa", help="워뇨띠(BitMEX aoa) 공개 거래내역 분석 (data/aoa 필요)")
     sp.set_defaults(func=cmd_aoa)
