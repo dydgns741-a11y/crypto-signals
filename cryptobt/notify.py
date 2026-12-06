@@ -122,6 +122,73 @@ def notify(s: State) -> str:
     return f"{len(msgs)}건 보냄" if msgs else "바뀐 것 없음 — 안 보냄"
 
 
+def bot_texts(s: State) -> dict:
+    """채팅 명령(/status 등)에 돌려줄 답장을 미리 만들어 둔다 → 대시보드에 bot.json 으로 올림.
+    답장 봇(cryptobt/bot.py)은 이 파일만 읽으므로 가볍고 빠르다."""
+    import pandas as pd
+    from . import portfolio as pf
+    from .signals import KST, LIVE_START, status_text
+    head = f"기준: {s.bar_close_kst:%m-%d %H:%M} 마감 4시간봉 (한국시간)"
+    lvl, gap = bear_exit_level(s)
+    btc, sma = float(s.btc_close.iloc[-1]), float(s.btc_sma100.iloc[-1])
+    g = hold_summary(s.holds)
+    holding = not g.empty and not s.flip
+    ent = entry_summary(s.entries, False)
+    level, msg = status_text(s)
+    icon = {"critical": "🔴", "warning": "🟠", "good": "🟢"}[level]
+
+    st = [f"{icon} {msg}", "",
+          f"BTC 일봉 종가 {btc:,.0f} / 100일선 {sma:,.0f} ({btc / sma - 1:+.1%})",
+          (f"하락장 해제 조건: BTC 일봉 종가 {lvl:,.0f} 이상 (지금보다 {gap:+.1%})" if s.bear
+           else f"하락장 전환 조건: BTC 일봉 종가 {lvl:,.0f} 미만 (지금보다 {gap:+.1%})"),
+          f"투입 비중 {g['비중'].sum() if holding else 0:.1%}, 보유 {len(g) if holding else 0}개",
+          f"다음 봉 시가에 살 코인: {', '.join(short(c) for c in ent.index) if not ent.empty else '없음'}"]
+
+    if not holding:
+        hd = ["보유할 코인 없음" if g.empty else "전부 매도 예정 (하락장 전환)"]
+    else:
+        hd = [f"총 투입 비중 {g['비중'].sum():.1%} / 전부 손절되면 계좌의 {g['위험'].sum():.2%} 손실", ""]
+        for c, r in g.iterrows():
+            hd.append(f"• {short(c)}: 비중 {r['비중']:.1%}, 현재가 {fmt_price(r['현재가'])}, "
+                      f"진입 {r['최초진입'] + KST:%m-%d %H:%M}")
+        hd += ["", "손절가 (보유량을 이 비중대로 나눠서 걸기)"]
+        hd += [f"• {short(t['coin'])} {fmt_price(t['stop'])} — 비중 {t['비중']:.1%}" for t in stop_tranches(s.holds)]
+    if not ent.empty:
+        hd += ["", "🛒 다음 봉 시가에 살 코인"]
+        hd += [f"• {short(c)}: 비중 약 {r['비중']:.1%}, 손절가 "
+               + (fmt_price(r["최저손절"]) if r["최저손절"] == r["최고손절"]
+                  else f"{fmt_price(r['최저손절'])}~{fmt_price(r['최고손절'])}") for c, r in ent.iterrows()]
+
+    co = [f"이번 달({s.now_kst:%Y-%m}) 대상 {len(s.universe_now or [])}개 — 직전 3개월 거래대금 상위", ""]
+    ws = watch_summary(s.watch)
+    for c, r in ws.iterrows():
+        if pd.isna(r["거리"]):
+            note = "이미 상승 추세"
+        else:
+            note = f"신호까지 {r['거리']:+.1%} ({'일봉 통과' if r['후보'] else '일봉 하락 중'})"
+        co.append(f"• {short(c)}{' (보유)' if r['보유'] else ''} {fmt_price(r['현재가'])} — {note}")
+    if s.bear:
+        co += ["", "※ 지금은 하락장이라 신호가 나도 사지 않습니다"]
+
+    live = s.equity.loc[LIVE_START:]
+    m_all = pf.metrics(s.equity, 2190)
+    pp = [f"가상 계좌 (시작 {LIVE_START}, 실제 돈 없이 신호대로 매매했다고 가정)"]
+    if len(live) >= 2:
+        lb = s.btc_hold.reindex(live.index).ffill()
+        pp += [f"운용안 {live.iloc[-1] / live.iloc[0] - 1:+.2%} / BTC 단순 보유 {lb.iloc[-1] / lb.iloc[0] - 1:+.2%}",
+               f"최대 낙폭 {float((live / live.cummax() - 1).min()):.2%} / 기록 {len(live)}개 봉"]
+    else:
+        pp.append("아직 기록이 쌓이는 중입니다")
+    pp.append(f"참고: 백테스트(2018~) 연 {m_all['CAGR']:.1%}, 최대 낙폭 {m_all['MDD']:.1%}")
+
+    tail = f"\n\n{head}\n대시보드: {PAGE_URL}"
+    return {"updated": f"{s.now_kst:%Y-%m-%d %H:%M}", "bar": f"{s.bar_close_kst:%Y-%m-%d %H:%M}",
+            "status": "📋 시장 상태\n\n" + "\n".join(st) + tail,
+            "hold": "💼 보유 현황\n\n" + "\n".join(hd) + tail,
+            "coins": "🪙 대상 코인과 신호까지 거리\n\n" + "\n".join(co) + tail,
+            "paper": "📈 가상 계좌\n\n" + "\n".join(pp) + tail}
+
+
 def setup_check() -> None:
     """봇 연결 확인: 대화방 번호 찾기 + 시험 메시지 보내기."""
     token, chat = _creds()

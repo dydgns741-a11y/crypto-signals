@@ -66,6 +66,13 @@ python main.py signals
    `gh secret set TELEGRAM_BOT_TOKEN` / `gh secret set TELEGRAM_CHAT_ID`
    (또는 저장소 Settings → Secrets and variables → Actions → New repository secret)
 
+### 채팅 명령 (답장 봇)
+봇 채팅창에 `/status`(시장 상태) `/hold`(보유·손절가) `/coins`(대상 코인·신호까지 거리) `/paper`(가상 계좌) `/help`를
+보내면 답장함. 한글 `상태`·`보유`·`코인`·`계좌`도 됨.
+- `.github/workflows/bot.yml`이 5분마다 새 메시지를 확인 → 답장은 보통 5~15분 늦게 옴 (상시 서버 없음)
+- 답장 내용은 4시간마다 신호 점검이 미리 만들어 대시보드에 올리는 `bot.json`을 그대로 보냄
+- 등록된 대화방(`TELEGRAM_CHAT_ID`)에서 온 메시지에만 답함
+
 ## 구조
 | 파일 | 역할 |
 |---|---|

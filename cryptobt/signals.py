@@ -303,4 +303,7 @@ def run(interval: str = "4h", site_dir: Path | None = None, log=print) -> Path:
         from .dashboard import write_site
         write_site(s, Path(site_dir), log_path, recs=recs, chk=chk)
         log(f"  대시보드 생성: {Path(site_dir) / 'index.html'}")
+        import json
+        from .notify import bot_texts
+        (Path(site_dir) / "bot.json").write_text(json.dumps(bot_texts(s), ensure_ascii=False), encoding="utf-8")
     return path
