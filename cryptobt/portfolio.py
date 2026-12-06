@@ -111,8 +111,10 @@ class PortResult:
 
 def run(idx: pd.DatetimeIndex, coins: list[CoinData], risk: float = 0.01, heat_cap: float | None = 0.06,
         max_gross: float = 1.0, fee: float = 0.001, slippage: float = 0.0005,
-        risk_scale: np.ndarray | None = None, exit_all: np.ndarray | None = None) -> PortResult:
-    """risk_scale[b]: b봉 종가 시점의 위험 배수 (0이면 다음 봉 신규 진입 금지).
+        risk_scale: np.ndarray | None = None, exit_all: np.ndarray | None = None,
+        settle_end: bool = True) -> PortResult:
+    """settle_end=False: 마지막 봉 자산을 '수수료 떼고 전부 판 값' 대신 평가액(현재가×수량)으로 둔다 (실전 기록용).
+    risk_scale[b]: b봉 종가 시점의 위험 배수 (0이면 다음 봉 신규 진입 금지).
     exit_all[b]: True면 다음 봉 시가에 보유 포지션 전부 청산 (하락장 스위치용)."""
     n = len(idx)
     cash_eq = 1.0                      # 실현 손익 반영 자산
@@ -200,7 +202,8 @@ def run(idx: pd.DatetimeIndex, coins: list[CoinData], risk: float = 0.01, heat_c
                 for ci, p in pos.items()]
     for ci in list(pos):
         close(ci, last_c[ci], n - 1, "end")
-    eq_curve[-1] = cash_eq
+    if settle_end:
+        eq_curve[-1] = cash_eq
     s = lambda a: pd.Series(a, index=idx)  # noqa: E731
     return PortResult(s(eq_curve), pd.DataFrame(trades), s(n_open), s(gross_a), s(heat_a), snapshot)
 

@@ -154,6 +154,14 @@ def cmd_partial(args):
     print(f"\n리포트: {path}")
 
 
+def cmd_replay(args):
+    from cryptobt import live
+    print(f"과거 시점 재현 시험 (시점 {args.n}개 × 12개 설정 — 시점마다 1~2분)")
+    path = live.replay(n=args.n)
+    print(path.read_text(encoding="utf-8"))
+    print(f"\n리포트: {path}")
+
+
 def cmd_aoa(args):
     try:
         from cryptobt import aoa
@@ -245,6 +253,10 @@ def main(argv=None):
 
     sp = sub.add_parser("partial", help="목표가 일부 매도·본전 손절 시험")
     sp.set_defaults(func=cmd_partial)
+
+    sp = sub.add_parser("replay", help="과거 시점까지 데이터만 잘라 계산 → 전체 계산과 비교 (미래 정보 사용 확인)")
+    sp.add_argument("--n", type=int, default=8)
+    sp.set_defaults(func=cmd_replay)
 
     sp = sub.add_parser("aoa", help="워뇨띠(BitMEX aoa) 공개 거래내역 분석 (data/aoa 필요)")
     sp.set_defaults(func=cmd_aoa)

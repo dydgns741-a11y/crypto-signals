@@ -39,6 +39,7 @@ jobs:
             data
             reports/signals_log.csv
             reports/notify_state.json
+            reports/live_journal.jsonl
           key: state-${{ github.run_id }}
           restore-keys: state-
 

@@ -56,6 +56,8 @@ class State:
     equity_nodef: pd.Series | None = None  # 비교: 하락장 스위치 없이 12개 설정
     watch: pd.DataFrame | None = None      # 설정×코인별 추세 상태 (대기 현황표)
     trades: pd.DataFrame | None = None     # 운용안 백테스트 거래 목록 (설정별)
+    hist: pd.DataFrame | None = None       # 보유 중(end) 포함 전체 거래 — 실전 검증용
+    bear_series: pd.Series | None = None   # 봉별 하락장 여부
 
 
 LIVE_START = "2026-12-06"  # 대시보드 운영 시작일 → 이후 구간이 '가상 계좌(실전 검증)'
@@ -64,7 +66,7 @@ LIVE_START = "2026-12-06"  # 대시보드 운영 시작일 → 이후 구간이 
 def compute(interval: str = "4h", log=print) -> State:
     settings = list(product(KS, HTF_KS))
     share = 1 / len(settings)
-    holds, entries, rets, rets_nd, watch, trades = [], [], [], [], [], []
+    holds, entries, rets, rets_nd, watch, trades, hist = [], [], [], [], [], [], []
     bear_now = flip_now = None
     for k, hk in settings:
         idx, coins = pf.prepare(COINS, interval, k=k, htf_k=hk, log=lambda *_: None)
@@ -74,11 +76,12 @@ def compute(interval: str = "4h", log=print) -> State:
             scale = np.where(bear, 0.0, 1.0)
             flip = bear & ~np.r_[False, bear[:-1]]
             btc_c = pd.Series(coins[0].c, index=idx)
-        res = pf.run(idx, coins, risk=RISK, heat_cap=HEAT, risk_scale=scale, exit_all=flip)
+        res = pf.run(idx, coins, risk=RISK, heat_cap=HEAT, risk_scale=scale, exit_all=flip, settle_end=False)
         rets.append(res.equity.pct_change().fillna(0.0))
         nd = pf.run(idx, coins, risk=RISK, heat_cap=HEAT)
         rets_nd.append(nd.equity.pct_change().fillna(0.0))
         if len(res.trades):
+            hist.append(res.trades.assign(setting=f"{k}/{hk}"))
             trades.append(res.trades[res.trades["reason"] != "end"].assign(setting=f"{k}/{hk}"))
         held = set()
         for p in res.open_positions:
@@ -110,7 +113,9 @@ def compute(interval: str = "4h", log=print) -> State:
         holds=pd.DataFrame(holds), entries=pd.DataFrame(entries),
         equity=(1 + pd.concat(rets, axis=1).mean(axis=1)).cumprod(), btc_hold=btc_c / btc_c.iloc[0],
         equity_nodef=(1 + pd.concat(rets_nd, axis=1).mean(axis=1)).cumprod(),
-        watch=pd.DataFrame(watch), trades=pd.concat(trades, ignore_index=True) if trades else pd.DataFrame())
+        watch=pd.DataFrame(watch), trades=pd.concat(trades, ignore_index=True) if trades else pd.DataFrame(),
+        hist=pd.concat(hist, ignore_index=True) if hist else pd.DataFrame(),
+        bear_series=pd.Series(bear, index=idx))
 
 
 # ---- 요약 표 (마크다운·대시보드 공용) ----
@@ -265,10 +270,14 @@ def run(interval: str = "4h", site_dir: Path | None = None, log=print) -> Path:
     s = compute(interval, log)
     path = write_markdown(s)
     log_path = append_log(s)
+    from . import live
+    recs = live.update(s, site_dir)
+    chk = live.verify(s, recs)
+    log(f"  실전 검증: 기록 {len(recs)}개 / 재계산 일치 {chk['ok']}/{chk['n']} / 누락 봉 {chk['gaps']}")
     from .notify import notify
     log(f"  텔레그램: {notify(s)}")
     if site_dir is not None:
         from .dashboard import write_site
-        write_site(s, Path(site_dir), log_path)
+        write_site(s, Path(site_dir), log_path, recs=recs, chk=chk)
         log(f"  대시보드 생성: {Path(site_dir) / 'index.html'}")
     return path

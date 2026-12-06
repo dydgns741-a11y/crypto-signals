@@ -89,7 +89,59 @@ def _detail(s: State) -> str:
     return "".join(out)
 
 
-def write_site(s: State, site: Path, log_path: Path) -> Path:
+def _verify_html(s: State, recs: list | None, chk: dict | None) -> str:
+    """실전 검증: 재계산 일치 / 예상 범위 / 실전 거래."""
+    from . import live
+    if not recs or chk is None:
+        return '<p class="empty">기록장이 아직 없습니다.</p>'
+    start = pd.Timestamp(LIVE_START)
+    first, last = pd.Timestamp(recs[0]["bar"]) + KST, pd.Timestamp(recs[-1]["bar"]) + KST
+    if chk["n"] == 0:
+        badge = '<span>재계산 일치 <b>확인할 기록 없음</b></span>'
+    elif not chk["bad"]:
+        badge = (f'<span>재계산 일치 <b style="color:var(--good)">✔ 정상</b> '
+                 f'<b>{chk["ok"]}/{chk["n"]}</b>회</span>')
+    else:
+        badge = (f'<span>재계산 일치 <b style="color:var(--critical)">✖ 문제 발견</b> '
+                 f'<b>{chk["ok"]}/{chk["n"]}</b>회</span>')
+    out = [f'<div class="kv"><span>기록 {first:%m-%d %H:%M} ~ {last:%m-%d %H:%M} (한국시간)</span>'
+           f'<span>기록 수 <b>{len(recs)}</b></span><span>빠진 봉 <b>{chk["gaps"]}</b></span>{badge}</div>']
+    if chk["bad"]:
+        out.append(_table(["봉 (한국시간)", "문제", "내용"],
+                          [[f"{b['bar'] + KST:%m-%d %H:%M}", b["kind"], b["detail"]] for b in chk["bad"][-10:]]))
+
+    out.append("<h3>운영 시작 이후 수익률 vs 백테스트 예상 범위</h3>")
+    band = live.expected_band(s, start)
+    if band is None:
+        out.append('<p class="empty">아직 비교할 만큼 시간이 지나지 않았습니다 (4시간봉 2개 이상 필요).</p>')
+    else:
+        def judge(lo, hi):
+            a = band["actual"]
+            return "범위 안" if lo - 1e-9 <= a <= hi + 1e-9 else ("범위보다 나쁨" if a < lo else "범위보다 좋음")
+        rows = [["모든 시기", f"{band['actual'] * 100:+.2f}%", *(f"{v * 100:+.2f}%" for v in band["all"]),
+                 judge(band["all"][0], band["all"][2])]]
+        if "cond" in band:
+            tag = "하락장에서 시작한 시기" if s.bear_series.loc[:start].iloc[-1] else "정상장에서 시작한 시기"
+            rows.append([tag, f"{band['actual'] * 100:+.2f}%", *(f"{v * 100:+.2f}%" for v in band["cond"]),
+                         judge(band["cond"][0], band["cond"][2])])
+        out.append(f'<p class="gloss">경과 {band["days"]:.1f}일. 백테스트(2018~운영 시작 전)에서 같은 길이의 기간을 '
+                   f'전부 뽑아 수익률을 줄 세운 결과와 비교합니다.</p>')
+        out.append(_table(["비교 대상", "실제(가상 계좌)", "하위 10%", "중앙값", "상위 10%", "판정"], rows, {1, 2, 3, 4}))
+
+    out.append("<h3>운영 시작 이후 거래 vs 백테스트 거래</h3>")
+    tc = live.trade_compare(s, start)
+    if tc:
+        f = lambda v, p: "-" if v != v else (f"{v * 100:.0f}%" if p else f"{v:+.2f}R")
+        out.append(_table(["구분", "끝난 거래 수", "승률", "거래당 평균"],
+                          [["백테스트 (운영 시작 전)", f"{tc['bt']['n']:,}", f(tc['bt']['win'], 1), f(tc['bt']['avgR'], 0)],
+                           ["운영 시작 이후", f"{tc['live']['n']:,}", f(tc['live']['win'], 1), f(tc['live']['avgR'], 0)]],
+                          {1, 2, 3}))
+        out.append(f'<p class="gloss">거래 수는 12개 설정 합계(거래 하나 = 계좌의 1/12). 지금 보유 중 {tc["open"]}건. '
+                   '승률·평균은 30건 이상 쌓여야 비교할 의미가 있습니다.</p>')
+    return "".join(out)
+
+
+def write_site(s: State, site: Path, log_path: Path, recs: list | None = None, chk: dict | None = None) -> Path:
     site.mkdir(parents=True, exist_ok=True)
     level, msg = status_text(s)
     icon, label, color = STATUS[level]
@@ -201,6 +253,7 @@ def write_site(s: State, site: Path, log_path: Path) -> Path:
         .replace("{{ENTRY}}", ent_html).replace("{{LOG}}", log_html) \
         .replace("{{WATCH}}", watch_html).replace("{{BEARNOTE}}", _e(bear_note)) \
         .replace("{{PAPER}}", paper_html).replace("{{DETAIL}}", detail_html) \
+        .replace("{{VERIFY}}", _verify_html(s, recs, chk)) \
         .replace("{{UPDATED}}", f"{s.now_kst:%Y-%m-%d %H:%M}") \
         .replace("{{BAR}}", f"{s.bar_open_kst:%m-%d %H:%M} ~ {s.bar_close_kst:%m-%d %H:%M}") \
         .replace("{{DATA}}", json.dumps(charts, ensure_ascii=False))
@@ -257,6 +310,8 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--ink2);font-size:13px}
 <p class="gloss">신호 가격 = 4시간봉 종가가 이 가격을 넘으면 '추세가 위로 꺾였다'고 보고 매수 신호 (일봉 추세도 상승이어야 함). 설정마다 기준이 달라 가장 가까운 값을 표시. 하락장 동안에는 신호가 나도 사지 않습니다.</p></div>
 <div class="card"><h2>가상 계좌 — 대시보드 운영 시작 이후 실제 흐름</h2>{{PAPER}}
 <p class="gloss">운영 시작일부터 신호대로 정확히 사고팔았다고 가정한 결과. 과거 데이터에 맞춘 백테스트와 달리 '미래'에서 확인하는 진짜 검증 구간입니다.</p></div>
+<div class="card"><h2>실전 흐름 검증 — 그때 알려준 내용이 지금 다시 계산해도 같은가</h2>{{VERIFY}}
+<p class="gloss">4시간마다 그 순간의 보유 목록·자산 값을 <a href="live_journal.jsonl">기록장</a>에 남기고(나중에 고치지 않음), 매번 최신 데이터로 처음부터 다시 계산해 비교합니다. 다르면 신호가 나중에 바뀌는(미래 정보를 몰래 쓰는) 문제라서, 백테스트 결과도 믿을 수 없다는 경고입니다. 빠진 봉 = GitHub 자동 실행이 건너뛴 4시간봉 수(신호 자체에는 영향 없음).</p></div>
 <div class="card"><h2>BTC 가격과 100일선 (최근 1년)</h2><div class="chart" id="btc"></div>
 <p class="gloss">BTC 종가가 100일선 아래로 내려가면 하락장으로 보고 신규 진입을 멈춥니다.</p></div>
 <div class="card"><h2>운용안 백테스트 자산 곡선 (2018~, 시작=1, 로그 눈금)</h2><div class="chart" id="equity"></div>
