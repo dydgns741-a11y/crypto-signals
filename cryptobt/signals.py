@@ -77,8 +77,14 @@ def compute(interval: str = "4h", log=print) -> State:
     holds, entries, rets, rets_nd, watch, trades, hist = [], [], [], [], [], [], []
     bear_now = flip_now = None
     syms, allowed, uni = uv.plan(N_COINS, interval, log=log)
+    # 실행 도중 새 4시간봉이 마감돼도 12개 설정이 모두 같은 데이터를 쓰도록 시작 시각 기준으로 고정
+    t_cut = pd.Timestamp.now(tz="UTC").tz_localize(None)
+
+    def frozen(sym, start="2017-01-01", end=None, refresh=False, interval="1d"):
+        df = uv.load_any(sym, start=start, end=end, refresh=refresh, interval=interval)
+        return df[df.index + data.INTERVALS[interval] <= t_cut]
     for k, hk in settings:
-        idx, coins = pf.prepare(syms, interval, k=k, htf_k=hk, log=lambda *_: None, loader=uv.load_any)
+        idx, coins = pf.prepare(syms, interval, k=k, htf_k=hk, log=lambda *_: None, loader=frozen)
         if bear_now is None:
             bear = regimes(idx, interval)["sma100"]
             bear_now, flip_now = bool(bear[-1]), bool(bear[-1] and not bear[-2])
