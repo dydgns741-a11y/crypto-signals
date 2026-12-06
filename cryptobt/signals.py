@@ -1,7 +1,8 @@
 """신호 점검 도구 (알림용, 주문 기능 없음).
 
 최종 운용안을 최신 데이터까지 그대로 돌려서 '지금 이 순간' 해야 할 일을 정리한다.
-  - 운용안: ③ 추세 꺾임 따라가기 + 큰 시간봉 추세 필터, 4시간봉, 코인 13개 한 계좌
+  - 운용안: ③ 추세 꺾임 따라가기 + 큰 시간봉 추세 필터, 4시간봉, 한 계좌
+            매매 대상 = 매달 1일 기준 직전 3개월 거래대금 상위 13개 코인 (빠진 코인도 산 건 손절가까지 보유)
             12개 설정에 자금을 똑같이 나눠 운용 (설정 하나 = 계좌의 1/12)
             BTC가 100일선 아래면 신규 진입 중지 + 하락장으로 바뀌는 순간 보유분 전부 매도
   - 출력: 보유해야 할 코인과 비중, 손절가(설정마다 다름 → 묶음별), 다음 봉 시가에 할 일
@@ -33,7 +34,10 @@ def fmt_price(v: float) -> str:
         return f"{v:,.2f}"
     if v >= 1:
         return f"{v:,.4f}"
-    return f"{v:.6f}"
+    if v <= 0 or v != v:
+        return f"{v}"
+    digits = max(6, int(-np.floor(np.log10(v))) + 3)  # 유효숫자 4자리 정도 (PEPE 같은 아주 싼 코인)
+    return f"{v:.{digits}f}"
 
 
 def short(sym: str) -> str:
@@ -58,24 +62,34 @@ class State:
     trades: pd.DataFrame | None = None     # 운용안 백테스트 거래 목록 (설정별)
     hist: pd.DataFrame | None = None       # 보유 중(end) 포함 전체 거래 — 실전 검증용
     bear_series: pd.Series | None = None   # 봉별 하락장 여부
+    universe_now: list | None = None       # 이번 달 매매 대상 코인
 
 
 LIVE_START = "2026-12-06"  # 대시보드 운영 시작일 → 이후 구간이 '가상 계좌(실전 검증)'
+N_COINS = 13               # 매달 직전 3개월 거래대금 상위 몇 개를 매매 대상으로 할지
+PLAN_ID = "top13-monthly"  # 운용안이 바뀌면 이름을 바꿈 → 실전 기록장에서 예전 운용안 기록은 비교 제외
 
 
 def compute(interval: str = "4h", log=print) -> State:
+    from . import universe as uv
     settings = list(product(KS, HTF_KS))
     share = 1 / len(settings)
     holds, entries, rets, rets_nd, watch, trades, hist = [], [], [], [], [], [], []
     bear_now = flip_now = None
+    syms, allowed, uni = uv.plan(N_COINS, interval, log=log)
     for k, hk in settings:
-        idx, coins = pf.prepare(COINS, interval, k=k, htf_k=hk, log=lambda *_: None)
+        idx, coins = pf.prepare(syms, interval, k=k, htf_k=hk, log=lambda *_: None, loader=uv.load_any)
         if bear_now is None:
             bear = regimes(idx, interval)["sma100"]
             bear_now, flip_now = bool(bear[-1]), bool(bear[-1] and not bear[-2])
             scale = np.where(bear, 0.0, 1.0)
             flip = bear & ~np.r_[False, bear[:-1]]
-            btc_c = pd.Series(coins[0].c, index=idx)
+            btc_c = pd.Series(next(cd for cd in coins if cd.sym == "BTCUSDT").c, index=idx)
+            mon = idx.to_period("M").to_timestamp()
+            masks = {s: np.asarray(mon.isin(list(allowed[s]))) for s in syms}
+            now_list = uni.get(mon[-1], [])
+        for cd in coins:  # 그 달 매매 대상일 때만 신규 매수 신호 인정
+            cd.signal = cd.signal & masks[cd.sym]
         res = pf.run(idx, coins, risk=RISK, heat_cap=HEAT, risk_scale=scale, exit_all=flip, settle_end=False)
         rets.append(res.equity.pct_change().fillna(0.0))
         nd = pf.run(idx, coins, risk=RISK, heat_cap=HEAT)
@@ -89,6 +103,8 @@ def compute(interval: str = "4h", log=print) -> State:
             holds.append({**p, "setting": f"{k}/{hk}", "acct_weight": p["weight"] * share,
                           "acct_risk": p["risk_to_stop"] * share})
         for cd in coins:
+            if cd.sym not in now_list and cd.sym not in held:
+                continue
             watch.append({"coin": cd.sym, "setting": f"{k}/{hk}", "state": cd.last_state,
                           "trigger": cd.last_trigger, "htf": cd.last_htf, "last": cd.c[-1],
                           "held": cd.sym in held})
@@ -115,7 +131,7 @@ def compute(interval: str = "4h", log=print) -> State:
         equity_nodef=(1 + pd.concat(rets_nd, axis=1).mean(axis=1)).cumprod(),
         watch=pd.DataFrame(watch), trades=pd.concat(trades, ignore_index=True) if trades else pd.DataFrame(),
         hist=pd.concat(hist, ignore_index=True) if hist else pd.DataFrame(),
-        bear_series=pd.Series(bear, index=idx))
+        bear_series=pd.Series(bear, index=idx), universe_now=now_list)
 
 
 # ---- 요약 표 (마크다운·대시보드 공용) ----
@@ -196,7 +212,8 @@ def write_markdown(s: State) -> Path:
     icon = {"critical": "🔴", "warning": "🟠", "good": "🟢"}[level]
     L = [f"# 신호 점검 — {s.now_kst:%Y-%m-%d %H:%M} (한국시간)", "",
          f"- 기준 봉: 4시간봉 {s.bar_open_kst:%m-%d %H:%M} ~ {s.bar_close_kst:%m-%d %H:%M} (한국시간, 마감된 봉)",
-         "- 운용안: 코인 13개 / 12개 설정 나눠 운용 / 거래당 위험 1% / BTC 100일선 하락장 스위치",
+         "- 운용안: 매달 거래대금 상위 13개 코인 / 12개 설정 나눠 운용 / 거래당 위험 1% / BTC 100일선 하락장 스위치",
+         f"- 이번 달 매매 대상: {', '.join(short(c) for c in (s.universe_now or []))}",
          "- **알림용입니다. 주문은 직접 판단해서 넣으세요. 과거 성과가 미래를 보장하지 않습니다.**", "",
          "## 1. 시장 상태", "",
          f"- BTC 일봉 종가 {s.btc_close.iloc[-1]:,.0f} ({s.btc_close.index[-1]:%Y-%m-%d}) / "
@@ -273,7 +290,7 @@ def run(interval: str = "4h", site_dir: Path | None = None, log=print) -> Path:
     from . import live
     recs = live.update(s, site_dir)
     chk = live.verify(s, recs)
-    log(f"  실전 검증: 기록 {len(recs)}개 / 재계산 일치 {chk['ok']}/{chk['n']} / 누락 봉 {chk['gaps']}")
+    log(f"  실전 검증: 기록 {len(live.current(recs))}개 / 재계산 일치 {chk['ok']}/{chk['n']} / 누락 봉 {chk['gaps']}")
     from .notify import notify
     log(f"  텔레그램: {notify(s)}")
     if site_dir is not None:

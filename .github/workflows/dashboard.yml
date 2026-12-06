@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60   # 첫 실행은 코인 수십 개 데이터를 처음부터 받느라 오래 걸림 (이후 약 10분)
     steps:
       - uses: actions/checkout@v7
 

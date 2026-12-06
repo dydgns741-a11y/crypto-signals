@@ -57,10 +57,11 @@ def load(fetch: bool = True) -> list[dict]:
     for r in recs:
         if "bar" not in r:
             continue
-        cur = best.get(r["bar"])
+        key = (r.get("plan", ""), r["bar"])
+        cur = best.get(key)
         if cur is None or r.get("recorded", "") < cur.get("recorded", ""):
-            best[r["bar"]] = r
-    return [best[b] for b in sorted(best)]
+            best[key] = r
+    return sorted(best.values(), key=lambda r: (r["bar"], r.get("plan", "")))
 
 
 def record(s) -> dict:
@@ -74,15 +75,26 @@ def record(s) -> dict:
     return {"bar": t.strftime("%Y-%m-%dT%H:%M"), "recorded": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%S"),
             "bear": bool(s.bear), "flip": bool(s.flip), "equity": float(s.equity.iloc[-1]),
             "btc": float(s.btc_hold.iloc[-1]), "holds": holds, "stops": stops, "entries": ent,
-            "version": os.environ.get("GITHUB_SHA", "local")[:7]}
+            "version": os.environ.get("GITHUB_SHA", "local")[:7], "plan": _plan_id()}
+
+
+def _plan_id() -> str:
+    from .signals import PLAN_ID
+    return PLAN_ID
+
+
+def current(recs: list[dict]) -> list[dict]:
+    """지금 운용안으로 남긴 기록만 (운용안을 바꾸기 전 기록은 비교 대상이 아님)."""
+    pid = _plan_id()
+    return [r for r in recs if r.get("plan") == pid]
 
 
 def update(s, site_dir: Path | None = None) -> list[dict]:
     recs = load()
     rec = record(s)
-    if rec["bar"] not in {r["bar"] for r in recs}:
+    if (rec["plan"], rec["bar"]) not in {(r.get("plan", ""), r["bar"]) for r in recs}:
         recs.append(rec)
-    recs.sort(key=lambda r: r["bar"])
+    recs.sort(key=lambda r: (r["bar"], r.get("plan", "")))
     text = "\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n"
     JOURNAL.parent.mkdir(exist_ok=True)
     JOURNAL.write_text(text, encoding="utf-8")
@@ -101,6 +113,7 @@ def held_at(hist: pd.DataFrame, t: pd.Timestamp) -> set[str]:
 
 
 def verify(s, recs: list[dict]) -> dict:
+    recs = current(recs)
     rows, bad = [], []
     for r in recs:
         t = pd.Timestamp(r["bar"])
@@ -164,26 +177,28 @@ def replay(cutoffs: list[pd.Timestamp] | None = None, n: int = 8, seed: int = 7,
         # 보유가 있는 시점 위주로 (보유 없음만 비교하면 시험이 약함) + 가장 최근 봉 하나
         pick = rng.choice(pool[held > 0], size=min(n - 1, int((held > 0).sum())), replace=False)
         cutoffs = sorted(idx[i] for i in pick) + [idx[-2]]
-    orig = data.load
+    from . import universe as uv
+    orig, orig_any = data.load, uv.load_any
     step4 = data.INTERVALS["4h"]
     rows = []
+
+    def cutter(fn, _t):
+        def f(symbol, start="2017-01-01", end=None, refresh=False, interval="1d"):
+            df = fn(symbol, start=start, end=end, refresh=refresh, interval=interval)
+            return df[df.index + data.INTERVALS[interval] <= _t]
+        return f
     try:
         for t in cutoffs:
-            close_at = t + step4
-
-            def cut(symbol, start="2017-01-01", end=None, refresh=False, interval="1d", _t=close_at):
-                df = orig(symbol, start=start, end=end, refresh=refresh, interval=interval)
-                return df[df.index + data.INTERVALS[interval] <= _t]
-            data.load = cut
+            data.load, uv.load_any = cutter(orig, t + step4), cutter(orig_any, t + step4)
             past = signals.compute(log=lambda *_: None)
-            data.load = orig
+            data.load, uv.load_any = orig, orig_any
             rec = record(past)
             v = verify(full, [rec])
             rows.append({"t": t, "rec": rec, "ok": v["ok"] == v["n"] == 1, "bad": v["bad"]})
             log(f"  {t + pd.Timedelta(hours=9):%Y-%m-%d %H:%M} KST: 보유 {len(rec['holds'])}건 → "
                 f"{'일치' if rows[-1]['ok'] else '불일치'}")
     finally:
-        data.load = orig
+        data.load, uv.load_any = orig, orig_any
 
     L = ["# 과거 시점 재현 시험 (미래 정보 사용 여부 확인)", "",
          f"- 생성: {datetime.now():%Y-%m-%d %H:%M}",

@@ -92,6 +92,7 @@ def _detail(s: State) -> str:
 def _verify_html(s: State, recs: list | None, chk: dict | None) -> str:
     """실전 검증: 재계산 일치 / 예상 범위 / 실전 거래."""
     from . import live
+    recs = live.current(recs or [])
     if not recs or chk is None:
         return '<p class="empty">기록장이 아직 없습니다.</p>'
     start = pd.Timestamp(LIVE_START)
@@ -254,6 +255,8 @@ def write_site(s: State, site: Path, log_path: Path, recs: list | None = None, c
         .replace("{{WATCH}}", watch_html).replace("{{BEARNOTE}}", _e(bear_note)) \
         .replace("{{PAPER}}", paper_html).replace("{{DETAIL}}", detail_html) \
         .replace("{{VERIFY}}", _verify_html(s, recs, chk)) \
+        .replace("{{UNIVERSE}}", _e(f"이번 달({s.now_kst:%Y-%m}) 매매 대상 — 직전 3개월 거래대금 상위 {len(s.universe_now or [])}개: "
+                                    + ", ".join(short(c) for c in (s.universe_now or [])))) \
         .replace("{{UPDATED}}", f"{s.now_kst:%Y-%m-%d %H:%M}") \
         .replace("{{BAR}}", f"{s.bar_open_kst:%m-%d %H:%M} ~ {s.bar_close_kst:%m-%d %H:%M}") \
         .replace("{{DATA}}", json.dumps(charts, ensure_ascii=False))
@@ -306,7 +309,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--ink2);font-size:13px}
 <div class="tiles">{{TILES}}</div>
 <div class="card"><h2>지금 보유해야 할 코인</h2>{{HOLD}}</div>
 <div class="card"><h2>다음 4시간봉 시가에 새로 살 코인</h2>{{ENTRY}}</div>
-<div class="card"><h2>코인별 대기 현황 — 다음 신호까지 얼마나 남았나</h2><p class="gloss">{{BEARNOTE}}</p>{{WATCH}}
+<div class="card"><h2>코인별 대기 현황 — 다음 신호까지 얼마나 남았나</h2><p class="gloss">{{UNIVERSE}}</p><p class="gloss">{{BEARNOTE}}</p>{{WATCH}}
 <p class="gloss">신호 가격 = 4시간봉 종가가 이 가격을 넘으면 '추세가 위로 꺾였다'고 보고 매수 신호 (일봉 추세도 상승이어야 함). 설정마다 기준이 달라 가장 가까운 값을 표시. 하락장 동안에는 신호가 나도 사지 않습니다.</p></div>
 <div class="card"><h2>가상 계좌 — 대시보드 운영 시작 이후 실제 흐름</h2>{{PAPER}}
 <p class="gloss">운영 시작일부터 신호대로 정확히 사고팔았다고 가정한 결과. 과거 데이터에 맞춘 백테스트와 달리 '미래'에서 확인하는 진짜 검증 구간입니다.</p></div>
@@ -320,7 +323,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--ink2);font-size:13px}
 </section>
 <section id="tab-detail" hidden><div class="card"><h2>백테스트 상세</h2>{{DETAIL}}</div></section>
 <div class="card"><h2>용어 풀이</h2><ul class="gloss">
-<li><b>운용안</b>: 13개 코인, 4시간봉. 직전 꼭지(스윙 고점)를 뚫고 추세가 위로 꺾이면 매수, 직전 바닥(스윙 저점)을 손절가로 두고 따라 올림</li>
+<li><b>운용안</b>: 매달 1일, 직전 3개월 거래대금(사고판 금액) 상위 13개 코인이 그 달의 매매 대상. 대상에서 빠져도 이미 산 코인은 손절가까지 보유. 4시간봉. 직전 꼭지(스윙 고점)를 뚫고 추세가 위로 꺾이면 매수, 직전 바닥(스윙 저점)을 손절가로 두고 따라 올림</li>
 <li><b>12개 설정</b>: 꼭지·바닥을 판정하는 봉 수(3·5·8·13) × 일봉 추세 판정 봉 수(2·3·5). 하나만 고르지 않고 자금을 12등분해 모두 운용</li>
 <li><b>설정 표기 5/3</b>: 4시간봉 꼭지·바닥 판정 5봉 / 일봉 판정 3봉</li>
 <li><b>거래당 위험 1%</b>: 손절되면 (그 설정 몫 자금의) 1%를 잃도록 수량을 정함</li>
