@@ -147,6 +147,13 @@ def cmd_pullback(args):
     print(f"\n리포트: {path}")
 
 
+def cmd_fib113(args):
+    from cryptobt import fib113
+    print("1.13 피보나치 반전 매수 시험")
+    path = fib113.run()
+    print(f"\n리포트: {path}")
+
+
 def cmd_partial(args):
     from cryptobt import partial
     print("분할 청산 시험 (12개 설정 × 청산 방식 9가지)")
@@ -260,6 +267,9 @@ def main(argv=None):
 
     sp = sub.add_parser("partial", help="목표가 일부 매도·본전 손절 시험")
     sp.set_defaults(func=cmd_partial)
+
+    sp = sub.add_parser("fib113", help="1.13 피보나치 반전 매수 시험 (시황 채널 개념)")
+    sp.set_defaults(func=cmd_fib113)
 
     sp = sub.add_parser("replay", help="과거 시점까지 데이터만 잘라 계산 → 전체 계산과 비교 (미래 정보 사용 확인)")
     sp.add_argument("--n", type=int, default=8)
