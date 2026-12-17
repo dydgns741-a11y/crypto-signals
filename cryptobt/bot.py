@@ -51,7 +51,15 @@ def answer(cmd: str, data: dict | None) -> str:
 
 
 def call(token: str, method: str, **params) -> dict:
-    r = requests.post(API.format(token=token, method=method), json=params, timeout=30)
+    """텔레그램 서버가 가끔 연결을 끊음 → 3번까지 다시 시도."""
+    for i in range(3):
+        try:
+            r = requests.post(API.format(token=token, method=method), json=params, timeout=30)
+            break
+        except requests.RequestException:
+            if i == 2:
+                raise
+            time.sleep(3 * (i + 1))
     j = r.json()
     if not j.get("ok"):
         raise RuntimeError(f"{method} 실패: {j.get('description')}")
@@ -91,4 +99,8 @@ def run() -> str:
 
 
 if __name__ == "__main__":
-    print("텔레그램 답장 봇:", run())
+    try:
+        print("텔레그램 답장 봇:", run())
+    except requests.RequestException as e:
+        # 일시적인 통신 오류는 실패로 치지 않음 (실패 메일 방지). 못 읽은 메시지는 다음 실행 때 답함
+        print("텔레그램 답장 봇: 통신 오류 — 다음 실행 때 다시 시도:", type(e).__name__)
