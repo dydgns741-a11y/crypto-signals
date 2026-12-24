@@ -33,7 +33,7 @@ RECENT = "2024-04-01"
 N_COINS = 13
 
 
-def early_signals(idx: pd.DatetimeIndex, interval: str) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+def early_signals(idx: pd.DatetimeIndex, interval: str, ns=(20, 40), others: bool = True) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """(하락장 여부, 조기 신호들). 모두 4시간봉 종가 시점에 알 수 있는 값."""
     btc = btc_daily_full()
     bs, ds = data.INTERVALS[interval], data.INTERVALS["1d"]
@@ -44,18 +44,20 @@ def early_signals(idx: pd.DatetimeIndex, interval: str) -> tuple[np.ndarray, dic
 
     bear = on((c < c.rolling(100).mean()).where(c.rolling(100).count() == 100))
     out = {}
-    for n in (20, 40):
+    for n in ns:
         up = c > btc["high"].rolling(n).max().shift(1)
         dn = c < btc["low"].rolling(n).min().shift(1)
         st = pd.Series(np.where(up, 1.0, np.where(dn, 0.0, np.nan)), index=btc.index).ffill().fillna(0.0)
         out[f"{n}일 고점 돌파"] = on(st)
+    if not others:
+        return bear, out
     out["50일선 위"] = on((c > c.rolling(50).mean()).where(c.rolling(50).count() == 50))
     lv = stc.swing_levels(btc, 3)
     out["일봉 상승 구조"] = on(pd.Series(stc.trend_state(btc, lv), index=btc.index) > 0)
     return bear, out
 
 
-def variants(bear: np.ndarray, early: dict[str, np.ndarray]) -> dict[str, dict]:
+def variants(bear: np.ndarray, early: dict[str, np.ndarray], full: bool = True) -> dict[str, dict]:
     def kw(e: np.ndarray | None, s: float) -> dict:
         blocked = bear if e is None else bear & ~e
         scale = np.where(blocked, 0.0, np.where(bear, s, 1.0))
@@ -64,7 +66,8 @@ def variants(bear: np.ndarray, early: dict[str, np.ndarray]) -> dict[str, dict]:
     out = {"기준 (100일선만)": kw(None, 0.0)}
     for name, e in early.items():
         out[f"{name} → 위험 절반"] = kw(e, 0.5)
-        out[f"{name} → 위험 전부"] = kw(e, 1.0)
+        if full:
+            out[f"{name} → 위험 전부"] = kw(e, 1.0)
     return out
 
 
@@ -72,7 +75,7 @@ def _p(v):
     return "-" if v is None or pd.isna(v) else f"{v * 100:.1f}%"
 
 
-def run(interval: str = "4h", log=print) -> Path:
+def run(interval: str = "4h", log=print, ns=(20, 40), others: bool = True, full: bool = True) -> Path:
     from . import universe as uv
     ppy = data.PERIODS_PER_YEAR[interval]
     syms, allowed, _ = uv.plan(N_COINS, interval, log=log)
@@ -88,8 +91,8 @@ def run(interval: str = "4h", log=print) -> Path:
     for k, hk in product(KS, HTF_KS):
         idx, coins = pf.prepare(syms, interval, k=k, htf_k=hk, log=lambda *_: None, loader=frozen)
         if bear is None:
-            bear, early = early_signals(idx, interval)
-            vs = variants(bear, early)
+            bear, early = early_signals(idx, interval, ns, others)
+            vs = variants(bear, early, full)
             mon = idx.to_period("M").to_timestamp()
             masks = {s: np.asarray(mon.isin(list(allowed[s]))) for s in syms}
             bear_s = pd.Series(np.r_[False, bear[:-1]], index=idx)  # 진입 봉 기준: 직전 봉 종가의 하락장 여부

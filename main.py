@@ -157,7 +157,7 @@ def cmd_fib113(args):
 def cmd_reentry(args):
     from cryptobt import reentry
     print("하락장 중 조기 재진입 시험")
-    path = reentry.run()
+    path = reentry.run(ns=(10, 15, 20, 25, 30, 40), others=False, full=False) if args.robust else reentry.run()
     print(f"\n리포트: {path}")
 
 
@@ -279,6 +279,7 @@ def main(argv=None):
     sp.set_defaults(func=cmd_fib113)
 
     sp = sub.add_parser("reentry", help="하락장 중 조기 재진입 시험 (100일선 전에 반등 확인 시 진입)")
+    sp.add_argument("--robust", action="store_true", help="고점 돌파 일수만 10~40일로 바꿔 가며 확인")
     sp.set_defaults(func=cmd_reentry)
 
     sp = sub.add_parser("replay",help="과거 시점까지 데이터만 잘라 계산 → 전체 계산과 비교 (미래 정보 사용 확인)")
