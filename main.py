@@ -154,6 +154,13 @@ def cmd_fib113(args):
     print(f"\n리포트: {path}")
 
 
+def cmd_select(args):
+    from cryptobt import select_study
+    print("신호 고르기 시험 (강한 코인 우선 / 거래량 확인)")
+    path = select_study.run()
+    print(f"\n리포트: {path}")
+
+
 def cmd_reentry(args):
     from cryptobt import reentry
     print("하락장 중 조기 재진입 시험")
@@ -277,6 +284,9 @@ def main(argv=None):
 
     sp = sub.add_parser("fib113", help="1.13 피보나치 반전 매수 시험 (시황 채널 개념)")
     sp.set_defaults(func=cmd_fib113)
+
+    sp = sub.add_parser("select", help="신호 고르기 시험: 강한 코인 우선 / 거래량 확인")
+    sp.set_defaults(func=cmd_select)
 
     sp = sub.add_parser("reentry", help="하락장 중 조기 재진입 시험 (100일선 전에 반등 확인 시 진입)")
     sp.add_argument("--robust", action="store_true", help="고점 돌파 일수만 10~40일로 바꿔 가며 확인")

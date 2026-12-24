@@ -114,10 +114,11 @@ class PortResult:
 def run(idx: pd.DatetimeIndex, coins: list[CoinData], risk: float = 0.01, heat_cap: float | None = 0.06,
         max_gross: float = 1.0, fee: float = 0.001, slippage: float = 0.0005,
         risk_scale: np.ndarray | None = None, exit_all: np.ndarray | None = None,
-        settle_end: bool = True) -> PortResult:
+        settle_end: bool = True, priority: np.ndarray | None = None) -> PortResult:
     """settle_end=False: 마지막 봉 자산을 '수수료 떼고 전부 판 값' 대신 평가액(현재가×수량)으로 둔다 (실전 기록용).
     risk_scale[b]: b봉 종가 시점의 위험 배수 (0이면 다음 봉 신규 진입 금지).
-    exit_all[b]: True면 다음 봉 시가에 보유 포지션 전부 청산 (하락장 스위치용)."""
+    exit_all[b]: True면 다음 봉 시가에 보유 포지션 전부 청산 (하락장 스위치용).
+    priority[ci, b]: 같은 봉에 신호가 겹칠 때 값이 큰 코인부터 처리 (없으면 코인 목록 순서)."""
     n = len(idx)
     cash_eq = 1.0                      # 실현 손익 반영 자산
     pos: dict[int, dict] = {}          # 코인 번호 → 포지션
@@ -153,7 +154,11 @@ def run(idx: pd.DatetimeIndex, coins: list[CoinData], risk: float = 0.01, heat_c
         # 1) 신호 → 이번 봉 시가 진입 (자산 평가는 직전 봉 종가 기준)
         scale = 1.0 if (b == 0 or risk_scale is None) else float(risk_scale[b - 1])
         if b > 0 and scale > 0:
-            for ci, cd in enumerate(coins):
+            order = range(len(coins))
+            if priority is not None:
+                order = sorted(order, key=lambda j: -priority[j, b - 1])
+            for ci in order:
+                cd = coins[ci]
                 if ci in pos or not cd.has[b] or not cd.signal[b - 1]:
                     continue
                 stop = cd.init_stop[b - 1]
