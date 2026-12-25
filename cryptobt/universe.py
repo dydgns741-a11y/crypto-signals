@@ -36,15 +36,23 @@ REPORT_DIR = Path(__file__).resolve().parent.parent / "reports"
 RECENT = "2024-04-01"
 LOOKBACK = 3  # 거래대금 순위에 쓰는 직전 개월 수
 
-# 코인이 아닌 것: 달러·유로 연동 코인, 금 연동, 같은 코인의 포장판, 레버리지 토큰
+# 코인이 아닌 것: 달러·유로 연동 코인, 금 연동, 같은 코인의 포장판, 레버리지 토큰, 주식 토큰
 STABLE = {"USDC", "BUSD", "TUSD", "USDP", "PAX", "DAI", "FDUSD", "USDS", "USDSB", "UST", "SUSD", "AEUR", "EUR",
           "EURI", "GBP", "AUD", "USD1", "XUSD", "BFUSD", "USDE", "RLUSD", "PAXG", "WBTC", "WBETH", "BKRW",
-          "IDRT", "BIDR", "TRY", "BRL", "ZAR", "UAH", "NGN", "RUB", "PYUSD", "USTC", "ERD", "BCHSV", "BCHABC",
-          "XAUT", "USDG", "FRAX", "EURC"}
+          "IDRT", "BIDR", "TRY", "BRL", "ZAR", "UAH", "NGN", "RUB", "PYUSD", "USTC",
+          "XAUT", "USDG", "FRAX", "EURC", "U", "RWUSD", "KGST", "BNSOL"}
 LEVER = re.compile(r"(UP|DOWN|BULL|BEAR)USDT$")
+# 주식·ETF 토큰(NVDAB, SPYB …): 이름이 B로 끝나고 2026-06 이후 상장. BNB·SHIB·ARB 등은 그 전에 상장돼 걸리지 않음.
+# (이후 상장되는 진짜 코인 이름이 B로 끝나면 같이 빠질 수 있음 — 잘못 넣는 것보다 빼는 쪽이 안전)
+STOCK_FROM = pd.Timestamp("2026-06-01")
+# 목록에 없는 새 연동 코인도 거르기: 직전 LOOKBACK 개월 일봉 종가의 최고/최저 차이가 이보다 작으면 제외
+PEG_RANGE = 0.05
+# 같은 심볼을 다른 코인이 이어받은 경우: 이 시각 전 = 옛 코인(이름 뒤에 OLD), 후 = 새 코인
+SPLIT = {"LUNAUSDT": pd.Timestamp("2022-05-20")}
+# 예전에 '코인 아님'으로 잘못 빼 두었던 진짜 코인 — 이미 저장된 거래대금 파일에 없으면 채워 넣음
+RESTORED = ("BCHABCUSDT", "BCHSVUSDT", "ERDUSDT")
 
 _sess = requests.Session()
-FIRST_QV: dict[str, pd.Timestamp] = {}  # 코인별 거래대금 기록이 처음 나온 달 (재상장 판별용)
 
 
 def _get(url, **kw):
@@ -148,6 +156,23 @@ def _ok(s: str) -> bool:
     return s.endswith("USDT") and not LEVER.search(s) and s[:-4] not in STABLE
 
 
+def _old(sym: str) -> str:
+    return f"{sym[:-4]}OLDUSDT"
+
+
+def clean(qv: pd.DataFrame) -> pd.DataFrame:
+    """매매 대상 후보만 남긴 월 거래대금: 코인이 아닌 것을 빼고, 이름을 이어받은 코인은 옛것·새것으로 나눔."""
+    def stock(c):
+        return c.endswith("BUSDT") and qv[c].first_valid_index() >= STOCK_FROM
+    out = qv[[c for c in qv.columns if _ok(c) and qv[c].notna().any() and not stock(c)]].copy()
+    for s, t in SPLIT.items():
+        if s in out:
+            m = t.normalize().replace(day=1)  # 바뀐 달은 옛 코인 몫 → 새 코인은 다음 달부터 3개월을 채워야 후보
+            out[_old(s)] = out[s].where(out.index <= m)
+            out[s] = out[s].where(out.index > m)
+    return out
+
+
 def relisted() -> set[str]:
     """지금 거래 중이지만 예전에 같은 이름의 다른 코인이 있던 심볼 (예: LUNA). 옛 기록은 보관소에서."""
     path = UDIR / "relisted.json"
@@ -160,6 +185,12 @@ def monthly_volume(log=print, refresh: bool = True) -> pd.DataFrame:
     this_month = pd.Timestamp.now().normalize().replace(day=1)
     if path.exists() and rpath.exists():
         qv = pd.read_csv(path, index_col=0, parse_dates=True)
+        lost = [s for s in RESTORED if s not in qv]
+        if lost:
+            log(f"  빠져 있던 코인 거래대금 추가: {', '.join(s[:-4] for s in lost)}")
+            add = pd.DataFrame({s: _vision_monthly(s, set()) for s in lost})
+            qv = qv.join(add.reindex(qv.index))
+            qv.to_csv(path)
         if refresh and qv.index.max() < this_month:
             act = sorted(s for s in active() if _ok(s))
             log(f"  월 거래대금 갱신 (거래 중 {len(act)}개)")
@@ -190,10 +221,19 @@ def monthly_volume(log=print, refresh: bool = True) -> pd.DataFrame:
     return df
 
 
+def _pegged(close: pd.Series | None, m: pd.Timestamp) -> bool:
+    """m 달 직전 LOOKBACK 개월 동안 가격이 거의 움직이지 않았는지 (달러 등 연동 코인)."""
+    if close is None:
+        return False
+    w = close[(close.index < m) & (close.index >= m - pd.DateOffset(months=LOOKBACK))]
+    return len(w) >= 30 and w.max() / w.min() - 1 < PEG_RANGE
+
+
 def universe(qv: pd.DataFrame, n: int, months: pd.DatetimeIndex, usable: set[str],
-             data_end: dict | None = None) -> dict[pd.Timestamp, list[str]]:
+             data_end: dict | None = None, closes: dict | None = None) -> dict[pd.Timestamp, list[str]]:
     """그 달 매매 대상 = 직전 LOOKBACK 개월 거래대금 합 상위 n개 (그 기간 내내 거래된 코인만).
-    data_end: 코인별 가격 데이터 마지막 시각 — 그 달이 오기 전에 끝난 코인(폐지·이름 재사용)은 제외."""
+    data_end: 코인별 가격 데이터 마지막 시각 — 그 달이 오기 전에 끝난 코인(폐지·이름 재사용)은 제외.
+    closes: 코인별 일봉 종가 — 가격이 고정된 연동 코인을 거르는 데 씀."""
     out = {}
     for m in months:
         win = qv.loc[(qv.index < m) & (qv.index >= m - pd.DateOffset(months=LOOKBACK))]
@@ -204,19 +244,20 @@ def universe(qv: pd.DataFrame, n: int, months: pd.DatetimeIndex, usable: set[str
         tot = win.sum()[ok]
         tot = tot[[c for c in tot.index if c in usable and _ok(c)
                    and (data_end is None or data_end.get(c, m) >= m)]]
-        out[m] = list(tot.sort_values(ascending=False).index[:n])
+        picks = []
+        for c in tot.sort_values(ascending=False).index:
+            if len(picks) == n:
+                break
+            if not _pegged((closes or {}).get(c), m):
+                picks.append(c)
+        out[m] = picks
     return out
 
 
-def plan(n: int = 13, interval: str = "4h", log=print):
-    """실전 운용용 코인 목록. 반환: (가격을 준비할 코인, 코인별 매매 허용 달, 달별 대상 목록)."""
-    qv = monthly_volume(log)
-    qv = qv.loc[:, [c for c in qv.columns if _ok(c)]]
-    FIRST_QV.update({c: qv[c].first_valid_index() for c in qv.columns})
-    months = pd.date_range("2018-01-01", pd.Timestamp.now().normalize(), freq="MS")
-    pre = universe(qv, n + 5, months, set(qv.columns))  # 여유 있게 받아 두고 데이터 확인 후 n개로
-    data_end, usable = {}, []
-    for s in sorted({x for v in pre.values() for x in v}):
+def _ready(names, interval: str, log) -> tuple[list[str], dict, dict]:
+    """가격 데이터가 충분한 코인만. 반환: (코인, 데이터 마지막 시각, 일봉 종가)."""
+    usable, data_end, closes = [], {}, {}
+    for s in names:
         try:
             d4, d1 = load_any(s, interval=interval), load_any(s, interval="1d")
         except Exception as e:
@@ -224,8 +265,17 @@ def plan(n: int = 13, interval: str = "4h", log=print):
             continue
         if len(d4) >= 300 and len(d1) >= 60:
             usable.append(s)
-            data_end[s] = d4.index[-1]
-    uni = universe(qv, n, months, set(usable), data_end)
+            data_end[s], closes[s] = d4.index[-1], d1["close"]
+    return usable, data_end, closes
+
+
+def plan(n: int = 13, interval: str = "4h", log=print):
+    """실전 운용용 코인 목록. 반환: (가격을 준비할 코인, 코인별 매매 허용 달, 달별 대상 목록)."""
+    qv = clean(monthly_volume(log))
+    months = pd.date_range("2018-01-01", pd.Timestamp.now().normalize(), freq="MS")
+    pre = universe(qv, n + 5, months, set(qv.columns))  # 여유 있게 받아 두고 데이터 확인 후 n개로
+    usable, data_end, closes = _ready(sorted({x for v in pre.values() for x in v}), interval, log)
+    uni = universe(qv, n, months, set(usable), data_end, closes)
     syms = sorted({x for v in uni.values() for x in v})
     if "BTCUSDT" in syms:  # BTC 를 맨 앞에 (하락장 판단·비교용)
         syms.remove("BTCUSDT")
@@ -237,6 +287,15 @@ def plan(n: int = 13, interval: str = "4h", log=print):
 # ---- 2) 가격 데이터 (폐지 코인은 보관소에서) ----
 
 def load_any(sym: str, start: str = "2017-01-01", end=None, refresh=False, interval: str = "1d") -> pd.DataFrame:
+    """_load_raw 와 같되, 이름을 이어받은 코인(SPLIT)은 옛 코인·새 코인 데이터를 섞지 않고 따로 돌려줌."""
+    for s, t in SPLIT.items():
+        if sym in (s, _old(s)):
+            df = _load_raw(s, start, end, interval)
+            return df[df.index < t] if sym == _old(s) else df[df.index >= t]
+    return _load_raw(sym, start, end, interval)
+
+
+def _load_raw(sym: str, start: str, end, interval: str) -> pd.DataFrame:
     """거래 중인 코인 = 바이낸스 API (data.load, 매번 최신 봉까지 이어 받음).
     상장 폐지·재상장 코인 = 공개 보관소에서 한 번 받아 data/universe/klines 에 저장."""
     if sym in active() and sym not in relisted():
@@ -250,7 +309,7 @@ def load_any(sym: str, start: str = "2017-01-01", end=None, refresh=False, inter
             raise ValueError(f"{sym} {interval} 보관소 데이터 없음")
         # 7일 넘게 거래가 끊긴 곳에서 자름 (폐지 후 같은 이름으로 재상장한 다른 코인 제외. 예: LUNA → 새 LUNA)
         gap = df.index.to_series().diff() > pd.Timedelta(days=7)
-        if gap.any():
+        if gap.any() and sym not in SPLIT:
             df = df.loc[:gap.idxmax() - pd.Timedelta(seconds=1)]
         path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(path)
@@ -261,24 +320,15 @@ def load_any(sym: str, start: str = "2017-01-01", end=None, refresh=False, inter
 
 def run(interval: str = "4h", ns=(13, 20, 30), log=print) -> Path:
     ppy = data.PERIODS_PER_YEAR[interval]
-    qv = monthly_volume(log)
-    qv = qv.loc[:, [c for c in qv.columns if c[:-4] not in STABLE and not LEVER.search(c)]]
-    FIRST_QV.update({c: qv[c].first_valid_index() for c in qv.columns})
+    qv = clean(monthly_volume(log))
     months = pd.date_range("2018-01-01", pd.Timestamp.now().normalize(), freq="MS")
     pool = universe(qv, max(ns), months, set(qv.columns))
     members = sorted({s for v in pool.values() for s in v} | set(COINS))
     log(f"  한 번이라도 상위 {max(ns)}위에 든 코인 {len(members)}개 — 가격 데이터 준비")
-    usable = []
-    for s in members:
-        try:
-            d4, d1 = load_any(s, interval=interval), load_any(s, interval="1d")
-            if len(d4) >= 300 and len(d1) >= 60:
-                usable.append(s)
-        except Exception as e:
-            log(f"    {s} 건너뜀: {e}")
+    usable, data_end, closes = _ready(members, interval, log)
     act = active()
     delisted = [s for s in usable if s not in act]
-    unis = {n: universe(qv, n, months, set(usable)) for n in ns}
+    unis = {n: universe(qv, n, months, set(usable), data_end, closes) for n in ns}
 
     plans = {"① 지금 고정 13개 (기준)": None} | {f"② 매달 거래대금 상위 {n}개": n for n in ns}
     rets: dict[str, list] = {}
@@ -329,7 +379,7 @@ def _report(blend, T, unis, usable, delisted, members, ppy) -> Path:
     first = next(iter(blend.values()))
     L = ["# 생존 편향 점검 — 그때 기준으로 코인을 골랐다면", "",
          f"- 생성: {datetime.now():%Y-%m-%d %H:%M} / 기간 {first.index[0].date()} ~ {first.index[-1].date()} / 최근 구간 {RECENT}~",
-         f"- 대상 선정: 매달 1일, 직전 {LOOKBACK}개월 USDT 거래대금 상위 N개 (달러 연동 코인·레버리지 토큰 제외). "
+         f"- 대상 선정: 매달 1일, 직전 {LOOKBACK}개월 USDT 거래대금 상위 N개 (달러 연동 코인·금·주식 토큰·레버리지 토큰 제외). "
          "신규 매수는 그 달 대상에서만, 이미 산 코인은 손절가까지 보유, 상장 폐지 코인은 마지막 가격에 매도",
          f"- 한 번이라도 후보에 든 코인 {len(members)}개 중 가격 데이터 사용 {len(usable)}개, 그중 지금은 상장 폐지 {len(delisted)}개",
          "- 진입·손절·12개 설정·거래당 위험 1%·하락장 스위치는 지금 운용안과 동일", "",
