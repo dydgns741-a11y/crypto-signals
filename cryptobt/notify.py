@@ -167,6 +167,7 @@ def bot_texts(s: State) -> dict:
         else:
             note = f"신호까지 {r['거리']:+.1%} ({'일봉 통과' if r['후보'] else '일봉 하락 중'})"
         co.append(f"• {short(c)}{' (보유)' if r['보유'] else ''} {fmt_price(r['현재가'])} — {note}")
+    co += ["", "※ 신호 가격을 넘는 봉의 거래량이 직전 20봉 평균의 1.5배 이상이어야 삽니다"]
     if s.bear:
         co += ["", "※ 지금은 하락장이라 신호가 나도 사지 않습니다"]
 

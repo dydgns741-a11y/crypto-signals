@@ -3,6 +3,7 @@
 최종 운용안을 최신 데이터까지 그대로 돌려서 '지금 이 순간' 해야 할 일을 정리한다.
   - 운용안: ③ 추세 꺾임 따라가기 + 큰 시간봉 추세 필터, 4시간봉, 한 계좌
             매매 대상 = 매달 1일 기준 직전 3개월 거래대금 상위 13개 코인 (빠진 코인도 산 건 손절가까지 보유)
+            신호 봉 거래량이 직전 20봉 평균의 1.5배 이상일 때만 매수 (거래량 없는 가짜 돌파 거르기)
             12개 설정에 자금을 똑같이 나눠 운용 (설정 하나 = 계좌의 1/12)
             BTC가 100일선 아래면 신규 진입 중지 + 하락장으로 바뀌는 순간 보유분 전부 매도
   - 출력: 보유해야 할 코인과 비중, 손절가(설정마다 다름 → 묶음별), 다음 봉 시가에 할 일
@@ -22,6 +23,7 @@ from . import data
 from . import portfolio as pf
 from .defense import btc_daily_full, regimes
 from .portfolio_study import COINS
+from .select_study import volume_ok
 from .walkforward import HTF_KS, KS
 
 REPORT_DIR = Path(__file__).resolve().parent.parent / "reports"
@@ -67,7 +69,8 @@ class State:
 
 LIVE_START = "2026-12-06"  # 대시보드 운영 시작일 → 이후 구간이 '가상 계좌(실전 검증)'
 N_COINS = 13               # 매달 직전 3개월 거래대금 상위 몇 개를 매매 대상으로 할지
-PLAN_ID = "top13-monthly"  # 운용안이 바뀌면 이름을 바꿈 → 실전 기록장에서 예전 운용안 기록은 비교 제외
+VOL_RULE = (20, 1.5)       # 신호 봉 거래량 >= 직전 20봉 평균 x 1.5 일 때만 매수 (python main.py select)
+PLAN_ID = "top13-monthly-vol1.5"  # 운용안이 바뀌면 이름을 바꿈 → 실전 기록장에서 예전 운용안 기록은 비교 제외
 
 
 def compute(interval: str = "4h", log=print) -> State:
@@ -94,8 +97,10 @@ def compute(interval: str = "4h", log=print) -> State:
             mon = idx.to_period("M").to_timestamp()
             masks = {s: np.asarray(mon.isin(list(allowed[s]))) for s in syms}
             now_list = uni.get(mon[-1], [])
-        for cd in coins:  # 그 달 매매 대상일 때만 신규 매수 신호 인정
-            cd.signal = cd.signal & masks[cd.sym]
+            vok = {cd.sym: volume_ok(np.nan_to_num(frozen(cd.sym, start="2018-01-01", interval=interval)["volume"]
+                                                   .reindex(idx).to_numpy()), cd.has, *VOL_RULE) for cd in coins}
+        for cd in coins:  # 그 달 매매 대상이고 신호 봉 거래량이 충분할 때만 신규 매수 신호 인정
+            cd.signal = cd.signal & masks[cd.sym] & vok[cd.sym]
         res = pf.run(idx, coins, risk=RISK, heat_cap=HEAT, risk_scale=scale, exit_all=flip, settle_end=False)
         rets.append(res.equity.pct_change().fillna(0.0))
         nd = pf.run(idx, coins, risk=RISK, heat_cap=HEAT)
@@ -183,7 +188,7 @@ def watch_summary(W: pd.DataFrame | None) -> pd.DataFrame:
         wait = sub[(sub["state"] != 1) & sub["trigger"].notna()]
         if not cand.empty:
             trig = float(cand["trigger"].min())
-            note = "일봉 통과 — 이 가격 위로 마감하면 신호"
+            note = "일봉 통과 — 거래량 1.5배로 이 가격 위에 마감하면 신호"
         elif not wait.empty:
             trig = float(wait["trigger"].min())
             note = "일봉 하락 중 — 일봉도 돌아서야 신호"
@@ -218,7 +223,7 @@ def write_markdown(s: State) -> Path:
     icon = {"critical": "🔴", "warning": "🟠", "good": "🟢"}[level]
     L = [f"# 신호 점검 — {s.now_kst:%Y-%m-%d %H:%M} (한국시간)", "",
          f"- 기준 봉: 4시간봉 {s.bar_open_kst:%m-%d %H:%M} ~ {s.bar_close_kst:%m-%d %H:%M} (한국시간, 마감된 봉)",
-         "- 운용안: 매달 거래대금 상위 13개 코인 / 12개 설정 나눠 운용 / 거래당 위험 1% / BTC 100일선 하락장 스위치",
+         "- 운용안: 매달 거래대금 상위 13개 코인 / 신호 봉 거래량 1.5배 이상일 때만 매수 / 12개 설정 나눠 운용 / 거래당 위험 1% / BTC 100일선 하락장 스위치",
          f"- 이번 달 매매 대상: {', '.join(short(c) for c in (s.universe_now or []))}",
          "- **알림용입니다. 주문은 직접 판단해서 넣으세요. 과거 성과가 미래를 보장하지 않습니다.**", "",
          "## 1. 시장 상태", "",
