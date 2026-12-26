@@ -51,7 +51,8 @@ python main.py signals
 - `python main.py signals --site site` → `site/index.html` 대시보드 웹페이지도 생성
 
 ## 자동 대시보드 (GitHub Actions + GitHub Pages)
-- `.github/workflows/dashboard.yml`이 4시간봉 마감 7분 뒤마다 신호 점검을 돌리고 대시보드를 GitHub Pages에 올림
+- `.github/workflows/dashboard.yml`이 30분마다 새로 마감된 4시간봉이 있는지 확인(`cryptobt/due.py`)하고, 있으면 신호 점검을 돌려 대시보드를 GitHub Pages에 올림
+- GitHub 예약 실행은 늦거나 건너뛸 수 있음 (2026년 12월 20~26일에는 봉 마감 뒤 갱신까지 중간값 3.4시간)
 - 저장소 Settings → Pages → Source를 **GitHub Actions**로 설정해야 함
 - Actions 탭 → dashboard → Run workflow 로 수동 실행 가능
 - 저장소에 60일 동안 변경이 없으면 GitHub가 예약 실행을 자동으로 멈춤 → Actions 탭에서 다시 켜기
@@ -59,6 +60,7 @@ python main.py signals
 
 ## 텔레그램 알림
 신호가 바뀔 때만(하락장 전환/해제, 새 매수, 보유 변화, 손절가 올림) + 하루 한 번(한국시간 9시 봉) 현황을 보냄.
+자동 실행이 봉을 건너뛰면 그 사이의 매수·전부 매도·아침 현황을 다음 실행 때 '늦은 알림'으로 보냄.
 1. 텔레그램에서 `@BotFather` → `/newbot` → 봇 이름 정하기 → **봇 토큰** 받기
 2. 만든 봇에게 아무 메시지나 보내기
 3. 대화방 번호 확인 + 시험 메시지: `$env:TELEGRAM_BOT_TOKEN = "토큰"; python main.py telegram`
@@ -69,7 +71,7 @@ python main.py signals
 ### 채팅 명령 (답장 봇)
 봇 채팅창에 `/status`(시장 상태) `/hold`(보유·손절가) `/coins`(대상 코인·신호까지 거리) `/paper`(가상 계좌) `/help`를
 보내면 답장함. 한글 `상태`·`보유`·`코인`·`계좌`도 됨.
-- `.github/workflows/bot.yml`이 5분마다 새 메시지를 확인 → 답장은 보통 5~15분 늦게 옴 (상시 서버 없음)
+- `.github/workflows/bot.yml`이 새 메시지를 확인 → 5분마다로 예약했지만 GitHub이 자주 건너뛰어 답장은 보통 1시간 안팎, 길면 몇 시간 뒤에 옴 (상시 서버 없음)
 - 답장 내용은 4시간마다 신호 점검이 미리 만들어 대시보드에 올리는 `bot.json`을 그대로 보냄
 - 등록된 대화방(`TELEGRAM_CHAT_ID`)에서 온 메시지에만 답함
 

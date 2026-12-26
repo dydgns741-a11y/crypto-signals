@@ -302,7 +302,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--ink2);font-size:13px}
 .kv{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--ink2);margin-bottom:8px}.kv b{color:var(--ink)}
 </style></head><body><main>
 <h1>크립토 신호 대시보드</h1>
-<div class="meta">마지막 업데이트 {{UPDATED}} (한국시간) · 기준 4시간봉 {{BAR}} · 4시간마다 자동 갱신</div>
+<div class="meta">마지막 업데이트 {{UPDATED}} (한국시간) · 기준 4시간봉 {{BAR}} · 4시간봉 마감 뒤 자동 갱신 (GitHub 사정으로 몇 시간 늦을 수 있음)</div>
 <div class="warn">알림용 페이지입니다. 주문 기능은 없고, 실제 매매는 직접 판단하세요. 백테스트(과거 데이터 시험) 결과는 미래 수익을 보장하지 않습니다.</div>
 <nav class="tabs" role="tablist"><button role="tab" data-tab="main" aria-selected="true">신호</button><button role="tab" data-tab="detail" aria-selected="false">백테스트 상세</button></nav>
 <section id="tab-main">

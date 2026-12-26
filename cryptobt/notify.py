@@ -6,6 +6,7 @@
   - 보유 코인이 늘거나 줄어듦 (손절 등)
   - 보유 코인의 손절가가 올라감
   - 하루 한 번 (한국시간 아침 9시 봉) 짧은 현황 요약
+자동 실행이 건너뛴 봉이 있으면, 그 사이의 매수·전부 매도·아침 현황을 다음 실행 때 '늦은 알림'으로 보낸다.
 
 환경 변수 (GitHub 저장소 Settings → Secrets 에 등록)
   TELEGRAM_BOT_TOKEN : BotFather 가 준 봇 토큰
@@ -18,9 +19,10 @@ from __future__ import annotations
 import json
 import os
 
+import pandas as pd
 import requests
 
-from .signals import (REPORT_DIR, State, bear_exit_level, entry_summary, fmt_price, hold_summary, short,
+from .signals import (KST, REPORT_DIR, State, bear_exit_level, entry_summary, fmt_price, hold_summary, short,
                       stop_tranches, watch_summary)
 
 STATE_PATH = REPORT_DIR / "notify_state.json"
@@ -51,9 +53,73 @@ def snapshot(s: State) -> dict:
             "entries": [short(c) for c in ent.index] if not ent.empty else []}
 
 
+STEP = pd.Timedelta(hours=4)
+LATE = pd.Timedelta(hours=1)  # 봉 마감 뒤 이만큼 지나서 보내면 늦었다고 표시
+
+
+def missed(s: State, prev: dict | None) -> dict:
+    """지난 실행 이후 건너뛴 봉에서 일어난 일. 시각은 모두 봉 마감(한국시간) 기준.
+    bears: 하락장으로 바뀐 시각들, buys: 그때 샀어야 하고 지금도 보유 중, gone: 그 사이 샀다가 이미 끝난 코인."""
+    out = {"n": 0, "bears": [], "buys": pd.DataFrame(), "gone": []}
+    if prev is None or not prev.get("bar"):
+        return out
+    a, b = pd.Timestamp(prev["bar"]), s.bar_close_kst
+    out["n"] = max(int((b - a) / STEP) - 1, 0)
+    if not out["n"]:
+        return out
+    if s.bear_series is not None:
+        x = s.bear_series.astype(bool)
+        flips = x.index[(x & ~x.shift(1, fill_value=False)).to_numpy()] + STEP + KST
+        out["bears"] = [t for t in flips if a < t < b]
+    # 진입 시각 = 신호 봉 마감 시각. a 봉의 신호는 이미 알렸고, b 봉의 신호는 이번에 '살 코인'으로 나감
+    H = s.holds
+    if not H.empty and not s.flip:
+        t = H["entry_time"] + KST
+        out["buys"] = H[(t > a) & (t < b)]
+    T = s.hist
+    if T is not None and not T.empty:
+        t = T["entry_time"] + KST
+        done = T[(t > a) & (t < b) & (T["reason"] != "end")]
+        held = set(H["coin"]) if not H.empty else set()
+        out["gone"] = sorted({short(c) for c in done["coin"]} - {short(c) for c in held})
+    return out
+
+
+def late_parts(s: State, m: dict) -> list[str]:
+    parts = []
+    if m["bears"]:
+        when = f"{m['bears'][-1]:%m-%d %H:%M}"
+        if s.flip:
+            pass  # 지금 또 전환된 것이므로 아래의 전환 알림으로 충분
+        elif s.bear:
+            parts.append(f"🔴 늦은 알림: {when} 봉에 하락장으로 바뀌었습니다.\n"
+                         "→ 그때 보유 코인을 전부 매도했어야 합니다. 아직 들고 있다면 확인하세요. 신규 진입 중지")
+        else:
+            parts.append(f"🔴 늦은 알림: {when} 봉에 하락장으로 바뀌었다가 다시 풀렸습니다.\n"
+                         "→ 운용안은 그때 보유 코인을 전부 매도했습니다")
+    if not m["buys"].empty:
+        lines = []
+        for (c, t), g in m["buys"].groupby(["coin", "entry_time"], sort=False):
+            entry, last = float(g["entry"].iloc[0]), float(g["last"].iloc[0])
+            lo, hi = float(g["stop"].min()), float(g["stop"].max())
+            lines.append(f"• {short(c)}: {t + KST:%m-%d %H:%M}에 {fmt_price(entry)} 매수 신호, "
+                         f"지금 {fmt_price(last)} ({last / entry - 1:+.1%}), 비중 {g['acct_weight'].sum():.1%}, 손절가 "
+                         + (fmt_price(lo) if lo == hi else f"{fmt_price(lo)}~{fmt_price(hi)}"))
+        parts.append("🛒 늦은 알림: 건너뛴 봉에서 나온 매수 (운용안은 지금 보유 중)\n" + "\n".join(lines)
+                     + "\n늦게 사면 백테스트와 결과가 달라집니다")
+    if m["gone"]:
+        parts.append("ℹ️ 건너뛴 사이 샀다가 이미 판 코인: " + ", ".join(m["gone"]))
+    return parts
+
+
 def build_messages(s: State, prev: dict | None, cur: dict) -> list[str]:
     head = f"[크립토 신호] {cur['bar']} 마감 봉 기준"
-    parts = []
+    m = missed(s, prev)
+    delay = s.now_kst - s.bar_close_kst
+    late = delay >= LATE
+    if m["n"]:
+        head += f"\n⏰ 자동 실행이 늦어 앞의 봉 {m['n']}개를 건너뛰었습니다"
+    parts = late_parts(s, m)
     if s.flip:
         parts.append("🔴 하락장 전환! BTC가 100일선 아래로 내려갔습니다.\n→ 다음 봉 시가에 보유 코인 전부 매도, 신규 진입 중지")
     elif prev is not None and prev.get("bear") and not s.bear:
@@ -66,12 +132,15 @@ def build_messages(s: State, prev: dict | None, cur: dict) -> list[str]:
                     else f"{fmt_price(r['최저손절'])}~{fmt_price(r['최고손절'])}")
                  for c, r in ent.iterrows()]
         if prev is None or set(cur["entries"]) != set(prev.get("entries", [])) or cur["bar"] != prev.get("bar"):
-            parts.append("🛒 다음 4시간봉 시가에 살 코인\n" + "\n".join(lines))
+            title = (f"🛒 늦은 알림: 매수 신호 (약 {delay / pd.Timedelta(hours=1):.0f}시간 전 봉 마감, 매수 시점이 이미 지남)"
+                     if late else "🛒 다음 4시간봉 시가에 살 코인")
+            parts.append(title + "\n" + "\n".join(lines))
 
     if prev is not None and not s.flip:
         old, new = set(prev.get("holds", {})), set(cur["holds"])
-        if new - old:
-            parts.append("➕ 새로 보유: " + ", ".join(sorted(new - old)))
+        told = {short(c) for c in m["buys"]["coin"]} if not m["buys"].empty else set()  # 위에서 이미 알림
+        if new - old - told:
+            parts.append("➕ 새로 보유: " + ", ".join(sorted(new - old - told)))
         if old - new:
             parts.append("➖ 보유 끝 (손절 또는 매도): " + ", ".join(sorted(old - new)))
         raised = []
@@ -82,12 +151,14 @@ def build_messages(s: State, prev: dict | None, cur: dict) -> list[str]:
         if raised:
             parts.append("⬆️ 손절가 올림 (주문 수정 필요)\n" + "\n".join(raised))
 
-    daily = s.bar_close_kst.hour == 9 and (prev is None or prev.get("daily") != cur["bar"][:10])
-    if daily or prev is None:
+    # 가장 최근에 지나간 아침 9시 봉의 현황을 아직 안 보냈으면 보냄 (9시 봉을 건너뛰었으면 다음 실행 때 늦게라도)
+    nine = (s.bar_close_kst - pd.Timedelta(hours=9)).normalize() + pd.Timedelta(hours=9)
+    if prev is None or (prev.get("daily") or "") < f"{nine:%Y-%m-%d}":
         lvl, gap = bear_exit_level(s)
         w = sum(cur["holds"].values())
         market = "하락장 (신규 진입 중지)" if s.bear else "정상"
-        lines = [f"📋 현황: 시장 {market}, 투입 비중 {w * 100:.1f}%, 보유 {len(cur['holds'])}개"]
+        tag = f" (늦은 알림: {nine:%m-%d} 아침분)" if prev is not None and nine < s.bar_close_kst else ""
+        lines = [f"📋 현황{tag}: 시장 {market}, 투입 비중 {w * 100:.1f}%, 보유 {len(cur['holds'])}개"]
         if s.bear:
             lines.append(f"하락장 해제 조건: BTC 일봉 종가 {lvl:,.0f} 이상 (지금보다 {gap * 100:+.1f}%)")
         ws = watch_summary(s.watch)
@@ -95,7 +166,7 @@ def build_messages(s: State, prev: dict | None, cur: dict) -> list[str]:
         if not near.empty:
             lines.append("신호에 가까운 코인: " + ", ".join(f"{short(c)} {r['거리'] * 100:+.1f}%" for c, r in near.iterrows()))
         parts.append("\n".join(lines))
-        cur["daily"] = cur["bar"][:10]
+        cur["daily"] = f"{nine:%Y-%m-%d}"
     elif prev is not None:
         cur["daily"] = prev.get("daily")
 
@@ -125,9 +196,8 @@ def notify(s: State) -> str:
 def bot_texts(s: State) -> dict:
     """채팅 명령(/status 등)에 돌려줄 답장을 미리 만들어 둔다 → 대시보드에 bot.json 으로 올림.
     답장 봇(cryptobt/bot.py)은 이 파일만 읽으므로 가볍고 빠르다."""
-    import pandas as pd
     from . import portfolio as pf
-    from .signals import KST, LIVE_START, status_text
+    from .signals import LIVE_START, status_text
     head = f"기준: {s.bar_close_kst:%m-%d %H:%M} 마감 4시간봉 (한국시간)"
     lvl, gap = bear_exit_level(s)
     btc, sma = float(s.btc_close.iloc[-1]), float(s.btc_sma100.iloc[-1])
@@ -184,6 +254,7 @@ def bot_texts(s: State) -> dict:
 
     tail = f"\n\n{head}\n대시보드: {PAGE_URL}"
     return {"updated": f"{s.now_kst:%Y-%m-%d %H:%M}", "bar": f"{s.bar_close_kst:%Y-%m-%d %H:%M}",
+            "version": os.environ.get("GITHUB_SHA", ""),  # due.py 가 '코드가 바뀌었는지' 확인할 때 씀
             "status": "📋 시장 상태\n\n" + "\n".join(st) + tail,
             "hold": "💼 보유 현황\n\n" + "\n".join(hd) + tail,
             "coins": "🪙 대상 코인과 신호까지 거리\n\n" + "\n".join(co) + tail,
