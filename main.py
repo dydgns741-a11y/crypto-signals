@@ -168,6 +168,13 @@ def cmd_reentry(args):
     print(f"\n리포트: {path}")
 
 
+def cmd_overheat(args):
+    from cryptobt import overheat
+    print("과열 경고 시험 (BTC가 평균보다 너무 높으면 덜 사기)")
+    path = overheat.run()
+    print(f"\n리포트: {path}")
+
+
 def cmd_partial(args):
     from cryptobt import partial
     print("분할 청산 시험 (12개 설정 × 청산 방식 9가지)")
@@ -288,6 +295,9 @@ def main(argv=None):
     sp = sub.add_parser("select", help="신호 고르기 시험: 강한 코인 우선 / 거래량 확인")
     sp.add_argument("--risk", action="store_true", help="거래량 규칙에서 거래당 위험을 높여 비교")
     sp.set_defaults(func=cmd_select)
+
+    sp = sub.add_parser("overheat", help="과열 경고 시험: BTC가 평균보다 너무 높으면 새로 사는 금액 줄이기")
+    sp.set_defaults(func=cmd_overheat)
 
     sp = sub.add_parser("reentry", help="하락장 중 조기 재진입 시험 (100일선 전에 반등 확인 시 진입)")
     sp.add_argument("--robust", action="store_true", help="고점 돌파 일수만 10~40일로 바꿔 가며 확인")
